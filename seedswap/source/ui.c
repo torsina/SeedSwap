@@ -2218,8 +2218,8 @@ static void draw_convert(void) {
         panel((Rect){area.x, area.y, area.w, LIST_H - 8});
         gfx_text(FONT_BODY_BOLD, area.x + 28, area.y + 28, C_TEXT, "No game dumps found");
         char hint[220];
-        snprintf(hint, sizeof(hint), "Put your dumps (.nsp, .nsz, .xci, .xcz or .nup) in SD:%s or the root of the SD "
-                 "card, then press Y.", NSP_DIR);
+        snprintf(hint, sizeof(hint), "Put your dumps (.nsp, .nsz, .xci, .xcz or .nup) in SD:%s (or a folder in it) or "
+                 "the root of the SD card, then press Y.", NSP_DIR);
         gfx_text_wrap(FONT_SMALL, area.x + 28, area.y + 64, area.w - 56, 6, C_DIM, hint);
     }
     list_rows(area, rowh, U.scroll[TAB_CONVERT], U.nsp_count, per, U.sel[TAB_CONVERT]);

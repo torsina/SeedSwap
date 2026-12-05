@@ -88,18 +88,28 @@ bool nsp_is_dump(const char *f) {
     return ends_with(f, ".nsp") || ends_with(f, ".nsz") || ends_with(f, ".xci") || ends_with(f, ".xcz") || ends_with(f, ".nup");
 }
 
-static void scan_dir(const char *dir, NspInfo *out, int max, int *count) {
+// depth: how many levels of subfolders below dir are read too (0: dir alone). A dump split into a folder of
+// parts is listed as one file (vfs_list), so it is never taken for a subfolder. Folders whose name starts with a
+// dot (.Trashes and the like, left by other computers) are skipped, and so is a path too long to keep.
+static void scan_dir(const char *dir, int depth, NspInfo *out, int max, int *count) {
     VfsEntry *e;
     int k;
     if (vfs_list(VFS_SD, dir, &e, &k) != 0) return;
     for (int i = 0; i < k; i++) {
-        if (e[i].is_dir || !nsp_is_dump(e[i].name)) continue;
+        char path[sizeof(out->path)];
+        int pl = snprintf(path, sizeof(path), "%s/%s", strcmp(dir, "/") ? dir : "", e[i].name);
+        if (pl < 0 || (size_t)pl >= sizeof(path)) continue;
+        if (e[i].is_dir) {
+            if (depth > 0 && e[i].name[0] != '.') scan_dir(path, depth - 1, out, max, count);
+            continue;
+        }
+        if (!nsp_is_dump(e[i].name)) continue;
         NspInfo n;
         memset(&n, 0, sizeof(n));
         snprintf(n.file, sizeof(n.file), "%s", e[i].name);
         snprintf(n.container, sizeof(n.container), "%s", e[i].name + strlen(e[i].name) - 4);
         for (char *c = n.container; *c; c++) *c = (char)tolower((unsigned char)*c);
-        snprintf(n.path, sizeof(n.path), "%s/%s", strcmp(dir, "/") ? dir : "", e[i].name);
+        snprintf(n.path, sizeof(n.path), "%s", path);
         n.size = e[i].size;
         parse_file_name(&n);
         if (!strcmp(n.container, ".nup")) nsp_inspect(&n);   // its table says whether it is a game or DLC
@@ -125,8 +135,8 @@ void nsp_sort(NspInfo *out, int count) { qsort(out, (size_t)count, sizeof(NspInf
 
 int nsp_scan(NspInfo *out, int max) {
     int count = 0;
-    scan_dir(NSP_DIR, out, max, &count);
-    scan_dir("/", out, max, &count);
+    scan_dir(NSP_DIR, NSP_SCAN_DEPTH, out, max, &count);   // the dumps folder and its subfolders
+    scan_dir("/", 0, out, max, &count);                     // the card's root alone, not the whole card
     nsp_sort(out, count);
     return count;
 }

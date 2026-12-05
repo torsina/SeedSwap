@@ -7,6 +7,7 @@
 #include "util.h"
 
 #define MAX_NSPS 512   // a game with many DLC dumps (Smash: 99); when full, a base or update replaces a DLC
+#define NSP_SCAN_DEPTH 8   // how many levels of subfolders of NSP_DIR are read for dumps
 // NSP_DIR (util.h): SS_ROOT/nsp
 
 enum { NSP_BASE, NSP_UPDATE, NSP_DLC, NSP_UNKNOWN };
@@ -24,7 +25,9 @@ typedef struct {
     char container[8];            // ".nsp", ".nsz", ".xci", ".xcz", ".nup"
 } NspInfo;
 
-int nsp_scan(NspInfo *out, int max);   // SD:/seedswap/nsp and the SD root; games and updates first, then DLC
+// SD:/seedswap/nsp with its subfolders (NSP_SCAN_DEPTH levels), and the SD root alone; games and updates first,
+// then DLC
+int nsp_scan(NspInfo *out, int max);
 void nsp_sort(NspInfo *out, int count);   // the same order again, after names were filled in
 bool nsp_is_dump(const char *file_name);  // .nsp, .nsz, .xci, .xcz or .nup
 bool nsp_inspect(NspInfo *n);          // read the PFS0 header; fills title_id/kind/ncas/ticket/cnmt
