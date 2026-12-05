@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// A name and an icon for a game going on HOME from a .nup: typed in, picked from the SD card,
-// or downloaded: the name from switchbrew's title lists, the icon, publisher and language list from Nintendo's US store page.
+// A name and an icon for a game going on HOME: typed in, picked from the SD card, or downloaded: the name (for a
+// .nup) from switchbrew's title lists, the icon, publisher and language list from Nintendo's US store page, and when
+// the store has no page for the title ID, the icon from the store's search by the game's name.
 // Of Nintendo's sites only that page and its image are asked for, looked up with a public DNS server (90DNS
-// blocks them).
+// blocks them). The search is Algolia's, as nintendo.com uses it.
 #pragma once
 #include <stdbool.h>
 #include <stddef.h>
@@ -21,6 +22,14 @@ bool titleinfo_parse_switchbrew(const char *wikitext, uint64_t id, char *out, si
 bool titleinfo_parse_store_icon(const char *html, char *out, size_t outn);
 // The store page's own publisher (its schema.org product's publisher), "" when there is none.
 bool titleinfo_parse_store_publisher(const char *html, char *out, size_t outn);
+
+// The best product for a game named name among the hits of a store search answer (json, titleinfo_search_icon's
+// search): a product for the game's own console first (switch2: Switch 2), then one with that very name (letters
+// and digits compared, accents and case aside), else the search's own order; only products with a square image.
+// url gets that image's URL as titleinfo_parse_store_icon makes it, title the product's title (trademark signs
+// out), publisher (optional) its publisher. False when no hit has a square image.
+bool titleinfo_parse_store_search(const char *json, const char *name, bool switch2, char *url, size_t urln,
+                                  char *title, size_t titlen, char *publisher, size_t pubn);
 
 // SupportedLanguageFlag from the matching store product, or 0 if its list is unavailable.
 uint32_t titleinfo_parse_store_languages(const char *html, uint64_t id);
@@ -53,3 +62,9 @@ bool titleinfo_fetch_name(uint64_t id, char *out, size_t outn, HttpsProgressFn p
 // The optional publisher and language mask come from the page even if the image download fails.
 bool titleinfo_fetch_icon(uint64_t id, uint8_t **jpeg, size_t *jn, char *publisher, size_t publisher_n,
                           uint32_t *languages, HttpsProgressFn progress, void *user, char *err, size_t errn);
+// The icon of the game named name, looked up by that name in the US store's search (the store has no page for some
+// title IDs): found gets the product's title, publisher (optional) its publisher. switch2: as
+// titleinfo_parse_store_search.
+bool titleinfo_search_icon(const char *name, bool switch2, uint8_t **jpeg, size_t *jn, char *found, size_t foundn,
+                           char *publisher, size_t publisher_n, HttpsProgressFn progress, void *user, char *err,
+                           size_t errn);

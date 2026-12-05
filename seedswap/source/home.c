@@ -111,6 +111,8 @@ typedef struct {
     const uint8_t *icon;
     size_t icon_n;
     bool icon_used, icon_kept;
+    bool name_used, name_kept;   // t.name put in control data, or not
+    char dump_name[128];         // info.name before t.name replaced it
     HomeTarget t;
 } Job;
 
@@ -1161,9 +1163,9 @@ static uint8_t *tree_data(Nca *n, const Tree *t) {
 }
 
 // What a control.nacp (at least 0x4000 bytes) needs: CONTROL_NO_BCAT | CONTROL_SAVE | CONTROL_NAME | CONTROL_CLIPS
-// (BCAT taken out, an account save given, made-up names spaced, clips allowed). name gets the new name when it
-// has none yet (at least 0x200 bytes).
-static int nacp_what(const uint8_t *nacp, char *name) {
+// (BCAT taken out, an account save given, made-up names spaced or the typed name put in, clips allowed). typed
+// (NULL or "": none): a name typed in for HOME. name gets the new name when it has none yet (at least 0x200 bytes).
+static int nacp_what(const uint8_t *nacp, const char *typed, char *name) {
     static const uint8_t zero[NACP_BCAT_PASS_LEN];
     int what = 0;
     if (rd64(nacp + NACP_BCAT_SIZE) || memcmp(nacp + NACP_BCAT_PASS, zero, NACP_BCAT_PASS_LEN)) what |= CONTROL_NO_BCAT;
@@ -1172,7 +1174,10 @@ static int nacp_what(const uint8_t *nacp, char *name) {
         what |= CONTROL_SAVE;
     bool named = pkg_name_made_up(nacp);
     if ((what & CONTROL_SAVE || named) && !nacp[NACP_VIDEO_CAPTURE]) what |= CONTROL_CLIPS;
-    if (named) {
+    if (typed && typed[0]) {
+        what |= CONTROL_NAME;
+        if (!name[0]) snprintf(name, 0x200, "%s", typed);
+    } else if (named) {
         for (int i = 0; i < 16; i++) {
             char words[0x200];
             const char *e = (const char *)nacp + i * 0x300;
@@ -1186,8 +1191,9 @@ static int nacp_what(const uint8_t *nacp, char *name) {
     return what;
 }
 
-// Makes those changes in c, the NACP (only the bytes they touch need be there).
-static void nacp_apply(uint8_t *c, int what) {
+// Makes those changes in c, the NACP (only the bytes they touch need be there; all NACP_SIZE of them for a typed
+// name). Returns the changes made: without CONTROL_NAME when the typed name couldn't be put in.
+static int nacp_apply(uint8_t *c, int what, const char *typed) {
     if (what & CONTROL_NO_BCAT) {
         wr64(c + NACP_BCAT_SIZE, 0);
         memset(c + NACP_BCAT_PASS, 0, NACP_BCAT_PASS_LEN);
@@ -1198,7 +1204,9 @@ static void nacp_apply(uint8_t *c, int what) {
         if (!rd64(c + NACP_TEMP_SIZE)) wr64(c + NACP_TEMP_SIZE, MADE_UP_TEMP);
     }
     if (what & CONTROL_CLIPS) c[NACP_VIDEO_CAPTURE] = 2;
-    if (what & CONTROL_NAME) {
+    if (what & CONTROL_NAME && typed && typed[0]) {
+        if (!pkg_nacp_set_name(c, NACP_SIZE, typed)) what &= ~CONTROL_NAME;
+    } else if (what & CONTROL_NAME) {
         for (int i = 0; i < 16; i++) {
             char words[0x200];
             pkg_name_words((const char *)c + i * 0x300, 0x200, words, sizeof(words));
@@ -1207,11 +1215,12 @@ static void nacp_apply(uint8_t *c, int what) {
             memcpy(c + i * 0x300, words, strlen(words));
         }
     }
+    return what;
 }
 
-// nacp_what's changes made in place, as deltas and the section's new master hash in h. Returns what they change;
-// 0: nothing to change, or a layout this does not handle (the NCA is then copied as it is).
-static int control_fix(Nca *n, uint8_t h[0xc00], Deltas *ds, char *name) {
+// nacp_what's changes made in place, as deltas and the section's new master hash in h (typed: as nacp_what).
+// Returns what they change; 0: nothing to change, or a layout this does not handle (the NCA is then copied as it is).
+static int control_fix(Nca *n, uint8_t h[0xc00], Deltas *ds, const char *typed, char *name) {
     Tree t;
     if (!tree_open(n, &t)) return 0;
     NcaSection s = t.s;
@@ -1221,7 +1230,7 @@ static int control_fix(Nca *n, uint8_t h[0xc00], Deltas *ds, char *name) {
     if (!img) return 0;
     size_t nacp_len = 0;
     const uint8_t *nacp = pkg_romfs_file(img, (size_t)size[data], "control.nacp", &nacp_len);
-    int what = nacp && nacp_len >= 0x4000 ? nacp_what(nacp, name) : 0;
+    int what = nacp && nacp_len >= 0x4000 ? nacp_what(nacp, typed, name) : 0;
     if (!what) {
         free(img);
         return 0;
@@ -1229,6 +1238,7 @@ static int control_fix(Nca *n, uint8_t h[0xc00], Deltas *ds, char *name) {
     uint64_t at = (uint64_t)(nacp - img);
     uint64_t lo = at + (what & CONTROL_NAME ? 0 : what & CONTROL_CLIPS ? NACP_VIDEO_CAPTURE : NACP_SAVE_USER);
     uint64_t hi = at + (what & CONTROL_SAVE ? NACP_TEMP_SIZE + 8 : NACP_BCAT_PASS + NACP_BCAT_PASS_LEN);
+    if (typed && typed[0]) hi = at + NACP_SIZE;   // a packed title list is read whole, its format byte included
     // level by level from the data up: the changed block range [b0, b1] of level i, old and new
     uint64_t b0 = lo / bs[data], b1 = (hi - 1) / bs[data];
     uint64_t start = b0 * bs[data], end = (b1 + 1) * bs[data] < size[data] ? (b1 + 1) * bs[data] : size[data];
@@ -1237,9 +1247,14 @@ static int control_fix(Nca *n, uint8_t h[0xc00], Deltas *ds, char *name) {
     if (ok) {
         memcpy(old, img + start, (size_t)(end - start));
         memcpy(cur, old, (size_t)(end - start));
-        nacp_apply(cur + (at - start), what);   // control.nacp in cur (only [lo, hi) of it is inside)
+        what = nacp_apply(cur + (at - start), what, typed);   // control.nacp in cur (only [lo, hi) of it is inside)
     }
     free(img);
+    if (ok && !what) {   // only the typed name was to change, and it couldn't be put in
+        free(old);
+        free(cur);
+        return 0;
+    }
     uint8_t *fs = h + 0x400 + 0x200 * s.index;
     for (int i = data; ok; i--) {
         ok = delta_add(ds, s.start + off[i] + start, old, cur, (size_t)(end - start));
@@ -1297,10 +1312,10 @@ static int control_fix(Nca *n, uint8_t h[0xc00], Deltas *ds, char *name) {
 #define CONTROL_FILES 32
 
 // The control data made again in clear (nupkg_control_nca) with icon as each of its icon_<language>.dat, and its
-// control.nacp changed as control_fix changes it (*what, name). NULL with why when it can't be: the dump's control
+// control.nacp changed as control_fix changes it (typed, *what, name). NULL with why when it can't be: the dump's control
 // data is used then.
-static uint8_t *control_icon(Nca *n, const uint8_t *icon, size_t icon_n, size_t *size, int *what, char *name, char *why,
-                             size_t whyn) {
+static uint8_t *control_icon(Nca *n, const uint8_t *icon, size_t icon_n, const char *typed, size_t *size, int *what,
+                             char *name, char *why, size_t whyn) {
     *what = 0;
     Tree t;
     if (!tree_open(n, &t)) {
@@ -1336,8 +1351,7 @@ static uint8_t *control_icon(Nca *n, const uint8_t *icon, size_t icon_n, size_t 
         if (!strcmp(fn, "control.nacp") && !nacp) {
             if (len < 0x4000 || !(nacp = malloc(len))) goto done;
             memcpy(nacp, data, len);
-            *what = nacp_what(nacp, name);
-            nacp_apply(nacp, *what);
+            *what = nacp_apply(nacp, nacp_what(nacp, typed, name), typed);
             data = nacp;
         } else if (nlen > 9 && !strncmp(fn, "icon_", 5) && !strcmp(fn + nlen - 4, ".dat")) {
             data = icon;
@@ -1359,10 +1373,10 @@ done:
     return out;
 }
 
-// The control data as home_install puts it on the card without a new icon (h: its header after fix_header), kept
-// for home_set_icon.
+// The control data as home_install puts it on the card without a new icon (h: its header after fix_header; typed:
+// the name typed in, which stays when home_set_icon puts this back), kept for home_set_icon.
 static void control_keep(Nca *n, const uint8_t h[0xc00], const uint8_t header_key[32], uint64_t app,
-                         const uint8_t id[16]) {
+                         const uint8_t id[16], const char *typed) {
     char dir[SS_PATH_MAX + 32], path[SS_PATH_MAX + 80];
     kept_dir(app, dir, sizeof(dir));
     kept_path(app, id, path, sizeof(path));
@@ -1373,7 +1387,7 @@ static void control_keep(Nca *n, const uint8_t h[0xc00], const uint8_t header_ke
         Deltas ds = {0};
         char name[0x200] = "";
         memcpy(hh, h, sizeof(hh));
-        control_fix(n, hh, &ds, name);
+        control_fix(n, hh, &ds, typed, name);
         deltas_apply(&ds, 0, b, (size_t)n->size);
         deltas_free(&ds);
         aes128_xts_encrypt(header_key, 0, hh, b, sizeof(hh));
@@ -2228,16 +2242,17 @@ static bool install_item(Job *j, int index, ProgressFn cb, int64_t *done, bool *
     if (changed < 0) { nca_close(&n); return false; }
     Deltas ds = {0};
     char made_up_name[0x200] = "";
+    const char *typed = j->t.name && j->t.name[0] ? j->t.name : NULL;
     int control = 0;
     uint8_t *built = NULL;
     size_t built_n = 0;
     if (h[0x205] == NCA_CONTROL && j->icon) {
         char why[160];
         if (!it->pkg->have_header_key) snprintf(why, sizeof(why), "prod.keys is needed for a new icon");
-        else built = control_icon(&n, j->icon, j->icon_n, &built_n, &control, made_up_name, why, sizeof(why));
+        else built = control_icon(&n, j->icon, j->icon_n, typed, &built_n, &control, made_up_name, why, sizeof(why));
         if (built) {
             app_log("HOME: %s: control data made again with the chosen icon (%zu bytes)", n.e->name, j->icon_n);
-            control_keep(&n, h, it->pkg->header_key, j->info.app_id, it->id);
+            control_keep(&n, h, it->pkg->header_key, j->info.app_id, it->id, typed);
             memcpy(h, built, sizeof(h));
             j->icon_used = true;
         } else {
@@ -2245,13 +2260,22 @@ static bool install_item(Job *j, int index, ProgressFn cb, int64_t *done, bool *
             j->icon_kept = true;
         }
     }
-    if (h[0x205] == NCA_CONTROL && !built) control = control_fix(&n, h, &ds, made_up_name);
+    if (h[0x205] == NCA_CONTROL && !built) control = control_fix(&n, h, &ds, typed, made_up_name);
+    if (h[0x205] == NCA_CONTROL && typed) {
+        if (control & CONTROL_NAME) j->name_used = true;
+        else {
+            app_log("HOME: %s: the dump's name kept: the typed one couldn't be put in its control data", n.e->name);
+            j->name_kept = true;
+        }
+    }
     if (control || built) changed = 1;
     if (control & CONTROL_NO_BCAT) app_log("HOME: %s: control data says the game has no BCAT", n.e->name);
     if (control & CONTROL_SAVE)
         app_log("HOME: %s: control data had no save sizes; account save 256 MiB, journal 128 MiB, temporary storage "
                 "128 MiB", n.e->name);
-    if (control & CONTROL_NAME) app_log("HOME: %s: made-up game name spaced: \"%s\"", n.e->name, made_up_name);
+    if (control & CONTROL_NAME)
+        app_log(typed ? "HOME: %s: the typed name put in: \"%s\"" : "HOME: %s: made-up game name spaced: \"%s\"",
+                n.e->name, made_up_name);
     if (control & CONTROL_CLIPS) app_log("HOME: %s: control data had video clips off; now on", n.e->name);
     bool signed_by_donor = false;
     if (it->plain && h[0x205] == NCA_PROGRAM && j->donor.npdm && it->donor_sig) {
@@ -2510,6 +2534,8 @@ static int check_free(const Job *j, char *err, size_t errn) {
 // be made (the dump's code section stands in for the code), for the room check and the progress.
 static bool job_target(Job *j, const HomeTarget *t, char *err, size_t errn) {
     j->t = *t;
+    snprintf(j->dump_name, sizeof(j->dump_name), "%s", j->info.name);
+    if (t->name && t->name[0]) snprintf(j->info.name, sizeof(j->info.name), "%s", t->name);
     j->info.where = t->where;
     j->info.files_sd = t->files == HOME_FILES_STUB || (t->files == HOME_FILES_DUMP && t->stub_package);
     if (t->files == HOME_FILES_DUMP) return true;
@@ -2656,6 +2682,8 @@ bool home_install(const char *base_path, const char *update_path, const char *ke
     }
     if (home_launch_version(app, j->info.version)) app_log("HOME: launch version not set (%s)", home_last_error());
     if (home_control_invalidate(app)) app_log("HOME: name cache not cleared (%s)", home_last_error());
+    j->info.named = !t->name || !t->name[0] ? 0 : j->name_used && !j->name_kept ? 1 : -1;
+    if (j->info.named < 0) snprintf(j->info.name, sizeof(j->info.name), "%s", j->dump_name);   // as HOME shows it
     if (!write_ini(j, true)) app_log("HOME: %s not marked complete (%s)", path, vfs_last_error());
     j->info.complete = true;
     j->info.icon = !icon ? 0 : j->icon_used && !j->icon_kept ? 1 : -1;
@@ -2777,7 +2805,7 @@ static int control_set(uint64_t app, const uint8_t id[16], const char *keys, con
     } else {
         int what = 0;
         char made_up[0x200] = "", why[160];
-        if (!(data = control_icon(&n, icon, icon_n, &dn, &what, made_up, why, sizeof(why)))) {
+        if (!(data = control_icon(&n, icon, icon_n, NULL, &dn, &what, made_up, why, sizeof(why)))) {
             snprintf(err, errn, "The icon can't be put in: %s.", why);
             goto done;
         }

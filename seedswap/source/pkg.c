@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <zlib.h>
 
 #include "compat/nsofile.h"
 #include "crypto.h"
@@ -734,6 +735,47 @@ int pkg_nacp_names(const uint8_t *nacp, size_t len, char *name, size_t namen, ch
     }
     free(unpacked);
     return lang;
+}
+
+bool pkg_nacp_set_name(uint8_t *nacp, size_t len, const char *name) {
+    PkgNacpTitle *unpacked;
+    int count;
+    const PkgNacpTitle *titles = pkg_nacp_titles(nacp, len, &unpacked, &count);
+    if (!titles || count <= 0) {
+        free(unpacked);
+        return false;
+    }
+    bool packed = nacp[NACP_TITLES_FORMAT] == 1, any = false;
+    PkgNacpTitle *t = packed ? unpacked : (PkgNacpTitle *)nacp;
+    for (int i = 0; i < count; i++) any |= t[i].name[0] || t[i].publisher[0];
+    for (int i = 0; i < count; i++) {
+        if (any && !t[i].name[0] && !t[i].publisher[0]) continue;
+        memset(t[i].name, 0, sizeof(t[i].name));
+        pkg_copy_text(t[i].name, sizeof(t[i].name), name, strlen(name));
+    }
+    if (!packed) return true;
+    // the list deflated again (raw deflate, as it is read), in the room the plain titles would take
+    enum { ROOM = NACP_PLAIN_TITLES * sizeof(PkgNacpTitle) - 2 };
+    uint8_t *z_out = malloc(ROOM);
+    z_stream z = {0};
+    bool ok = z_out && deflateInit2(&z, Z_BEST_COMPRESSION, Z_DEFLATED, -MAX_WBITS, 8, Z_DEFAULT_STRATEGY) == Z_OK;
+    if (ok) {
+        z.next_in = (uint8_t *)t;
+        z.avail_in = (uInt)((size_t)count * sizeof(PkgNacpTitle));
+        z.next_out = z_out;
+        z.avail_out = ROOM;
+        ok = deflate(&z, Z_FINISH) == Z_STREAM_END;
+        deflateEnd(&z);
+    }
+    if (ok) {
+        memset(nacp, 0, ROOM + 2);
+        nacp[0] = (uint8_t)z.total_out;
+        nacp[1] = (uint8_t)(z.total_out >> 8);
+        memcpy(nacp + 2, z_out, z.total_out);
+    }
+    free(z_out);
+    free(unpacked);
+    return ok;
 }
 
 // Control data a repacker made up (NSP Box: "original control not preserved") names the game after its folder

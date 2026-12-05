@@ -61,10 +61,12 @@ the ban warning at the top first.
 1. Copy the game's dump to `SD:/switch/seedswap/nsp/`, with its update if you have one, and your
    `prod.keys` to `SD:/switch/prod.keys`.
 2. In SeedSwap, open **HOME**, pick **Add a game to HOME** and choose the dump. Choose its icon: the
-   dump's own, one downloaded from Nintendo's store, or a picture from `SD:/switch/seedswap/icons/`. For a
-   .nup you can also type a name, used in every language, or download one, used where the dump has none. The
-   game keeps the dump's languages; if the dump has no list, the download gets it from the store. Then press
-   **X** for the SD card or **A** for system memory:
+   dump's own, one downloaded from Nintendo's store, or a picture from `SD:/switch/seedswap/icons/`. When
+   the store has no page for the game's title ID, the download searches the store by the game's name, which
+   comes from the file name when SeedSwap has no other: if that name is off, type the right one first. A
+   typed name is also the game's name on HOME, in every language. For a .nup you can instead download a
+   name, used where the dump has none. The game keeps the dump's languages; if the dump has no list, the
+   download gets it from the store. Then press **X** for the SD card or **A** for system memory:
    - **SD card**: with a microSD Express card the whole game goes on the card. With any other card the
      game runs from its copy in the library on the card, and only a small part goes in system memory.
    - **System memory**: the whole game goes there.

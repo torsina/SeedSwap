@@ -30,6 +30,7 @@ typedef struct {
     bool complete;             // false: an install that stopped part way (remove it)
     char signer[64];           // a Switch 2 game dumped in clear: the Switch 2 host whose signature it starts with
     int icon;                  // home_install's icon: 1 put in, -1 the dump's kept (it couldn't be), 0 none given
+    int named;                 // home_install's typed name (HomeTarget.name): the same
     HomeWhere where;           // the SD card or system memory (installs from before the choice: the SD card)
     bool files_sd;             // only its code is installed: its files come from its library copy on the SD card
     int dlc;                   // DLC installed with it (home_dlc_add)
@@ -48,6 +49,8 @@ typedef struct {
     HomeFiles files;
     bool stub_package;           // HOME_FILES_DUMP of a package with the code only (nupkg.h)
     const char *exefs, *romfs;   // HOME_FILES_LIBRARY: the library copy's exefs.nsp and romfs.bin (SD paths)
+    const char *name;            // typed in: the game's name on HOME in every language its control data has
+                                 // (pkg_nacp_set_name), and in SeedSwap's list; NULL or "": the dump's
 } HomeTarget;
 
 // Room needed besides the game's own bytes

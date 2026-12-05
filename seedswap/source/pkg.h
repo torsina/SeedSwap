@@ -143,6 +143,11 @@ void pkg_copy_text(char *out, size_t outn, const char *in, size_t len);
 const PkgNacpTitle *pkg_nacp_titles(const uint8_t *nacp, size_t len, PkgNacpTitle **unpacked, int *count);
 // The first name and publisher in NACP language order. Returns the language's number, or -1.
 int pkg_nacp_names(const uint8_t *nacp, size_t len, char *name, size_t namen, char *publisher, size_t pubn);
+// name (typed in for HOME) as the game's name in every language the NACP (len bytes, at least NACP_SIZE) has a
+// title in (a name or a publisher), or in all of them when it has none; publishers are kept. Both title formats:
+// plain, and packed (deflated again). False, nacp unchanged: a packed list that can't be read or doesn't fit
+// again, or not enough memory.
+bool pkg_nacp_set_name(uint8_t *nacp, size_t len, const char *name);
 // control.nacp (0x4000 bytes) whose names a repacker made from a folder name ("DonkeyKongBananza", no publisher)
 bool pkg_name_made_up(const uint8_t *nacp);
 // that name with spaces between its words, NUL-terminated in out

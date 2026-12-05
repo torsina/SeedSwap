@@ -105,14 +105,15 @@ static struct {
     bool home_ours;        // SeedSwap added this game to HOME before (X removes it)
     char home_stub[96];    // the package made from a .nup for the dialog (nupkg.h); deleted when it closes
     char home_nup[320];    // that .nup: X on it also adds the game to the library and switches it in
-    // before a game goes on HOME: the name and icon its HOME entry gets (DLG_HOMESTYLE, titleinfo.h); a Switch 1
-    // dump has its own name, so only the icon is chosen
+    // before a game goes on HOME: the name and icon its HOME entry gets (DLG_HOMESTYLE, titleinfo.h). A Switch 1
+    // dump has its own names, so none is downloaded (hs_icon_only); a typed one replaces them. A game already on
+    // HOME gets only another icon (hs_app).
     int hs_nsp, hs_sel;
     bool hs_icon_only;
     uint64_t hs_id;
     uint64_t hs_app;          // a game on HOME whose icon is changed (Change the icon); 0 = one being added
     char hs_dump_name[128];   // the dump's own name, used when none is chosen
-    char hs_name[128];        // typed in or downloaded; "" = the dump's
+    char hs_name[128];        // typed in or downloaded; "" = the dump's. Also the name the store is searched by
     bool hs_name_typed;
     uint32_t hs_store_languages;
     char hs_publisher[96];    // from the store page; "" = the dump's or Unknown
@@ -167,9 +168,9 @@ static struct {
     int ktitle_count;
 } U;
 
-// the HOME name and icon dialog's rows: download, name, icon, continue; a Switch 1 game has no name row
-static int hs_rows(void) { return U.hs_icon_only ? 3 : 4; }
-static int hs_row(int i) { return U.hs_icon_only && i ? i + 1 : i; }
+// the HOME name and icon dialog's rows: download, name, icon, continue; a game already on HOME has no name row
+static int hs_rows(void) { return U.hs_app ? 3 : 4; }
+static int hs_row(int i) { return U.hs_app && i ? i + 1 : i; }
 
 // ---- small helpers
 static int text_h(int font, int w, const char *s) {  // measure a wrapped paragraph
@@ -560,13 +561,19 @@ static void draw_dialog(void) {
         bool only = U.hs_icon_only;
         snprintf(title[0], sizeof(title[0]), "%s",
                  only || U.hs_name_typed ? "Download the icon" : "Download the name and icon");
-        snprintf(sub[0], sizeof(sub[0]), only ? "From Nintendo's US store page"
+        snprintf(sub[0], sizeof(sub[0]), only ? "From Nintendo's US store, by title ID or else by name"
                  : U.hs_name_typed ? "Icon and languages from Nintendo's US store page"
                  : "Name from switchbrew.org; icon and languages from Nintendo's store");
-        snprintf(title[1], sizeof(title[1]), "Name: %s", U.hs_name[0] ? U.hs_name : U.hs_dump_name);
-        snprintf(sub[1], sizeof(sub[1]), "%s", U.hs_name_typed ? "Typed in, for every language"
-                 : U.hs_name[0] ? "Downloaded, for languages the dump has no name in"
-                 : "From the dump. A: type a name");
+        if (only && !U.hs_name[0]) snprintf(title[1], sizeof(title[1]), "Name: the dump's own");
+        else snprintf(title[1], sizeof(title[1]), "Name: %s", U.hs_name[0] ? U.hs_name : U.hs_dump_name);
+        if (only && !U.hs_name[0] && (!U.hs_dump_name[0] || nsp_name_is_id(U.hs_dump_name)))
+            snprintf(sub[1], sizeof(sub[1]), "A: type one, for HOME and to search the store by");
+        else if (only && !U.hs_name[0])
+            snprintf(sub[1], sizeof(sub[1]), "The store is searched for \"%s\". A: type a name", U.hs_dump_name);
+        else
+            snprintf(sub[1], sizeof(sub[1]), "%s", U.hs_name_typed ? "Typed in, for every language and the store search"
+                     : U.hs_name[0] ? "Downloaded, for languages the dump has no name in"
+                     : "From the dump. A: type a name");
         snprintf(title[2], sizeof(title[2]), "Icon: %s", U.hs_icon ? U.hs_icon_from
                  : U.hs_app ? "The one it was added with" : only ? "The dump's own" : "The dump's, else SeedSwap's");
         snprintf(sub[2], sizeof(sub[2]), "A: a picture from SD:%s/" TITLEINFO_ICON_DIR_NAME, SS_ROOT);
@@ -574,7 +581,8 @@ static void draw_dialog(void) {
         if (U.hs_app)
             snprintf(sub[3], sizeof(sub[3]), "%s",
                      U.hs_icon ? "Put this icon on HOME" : "Put back the icon it was added with");
-        else snprintf(sub[3], sizeof(sub[3]), "Add the game to HOME with this %s", only ? "icon" : "name and icon");
+        else snprintf(sub[3], sizeof(sub[3]), "Add the game to HOME with this %s",
+                      only && !U.hs_name_typed ? "icon" : "name and icon");
         for (int i = 0; i < hs_rows(); i++) {
             Rect row = {r.x + pad, y + 32 + 58 * i, rw, 52};
             card_row(row, i == U.hs_sel, false);
@@ -911,6 +919,14 @@ static const char *home_start_note(void) {
         : "It starts only while kaiHEN is running. After each kaiHEN start, open SeedSwap once first.";
 }
 
+// What Add to HOME couldn't change: the icon or the typed name it was given (HomeInstall.icon, .named)
+static const char *home_kept_note(int icon) {
+    return icon < 0 ? "\n\nIt has the dump's icon: the new one couldn't be put in." : "";
+}
+static const char *home_kept_name(int named) {
+    return named < 0 ? "\n\nIt has the dump's name: the typed one couldn't be put in." : "";
+}
+
 // With "Hide update notice" on, after Add to HOME: what to add to its message.
 static void hide_notice(const HomeInstall *res, char *out, size_t n) {
     char e2[300];
@@ -937,6 +953,7 @@ static bool home_plan(HomeWhere w, HomeTarget *t) {
     bool nup = U.home_nup[0] != 0;
     memset(t, 0, sizeof(*t));
     t->where = w;
+    t->name = !nup && U.hs_name_typed ? U.hs_name : NULL;   // a .nup's package has it already (nupkg_build)
     if (w == HOME_NAND) {
         t->files = nup ? HOME_FILES_LIBRARY : HOME_FILES_DUMP;
         return false;
@@ -1020,6 +1037,7 @@ static void home_add_ownhost(const HomeTarget *t) {
     }
     char hidden[400];
     hide_notice(&res, hidden, sizeof(hidden));
+    snprintf(name, sizeof(name), "%s", res.name);   // the typed name, unless it couldn't be put in
     progress_cb(0.98f, "Switching the game in");
     int hi = hosts_find(&L->hs, app);
     if (hi >= 0) lib_set_host(L, hi);
@@ -1034,8 +1052,8 @@ static void home_add_ownhost(const HomeTarget *t) {
     ok = gi >= 0 && (L->games[gi].active || lib_switch(L, gi, progress_cb, err, sizeof(err)));
     reload();
     if (ok) message(C_ACCENT, "Added to HOME", "%s is on the HOME menu. Its files run off the SD card from the library%s. "
-                    "%s%s", name, res.where == HOME_NAND ? ", and a small part of it is in system memory" : "",
-                    home_start_note(), hidden);
+                    "%s%s%s%s", name, res.where == HOME_NAND ? ", and a small part of it is in system memory" : "",
+                    home_start_note(), hidden, home_kept_note(res.icon), home_kept_name(res.named));
     else message(C_WARN, "On HOME, not ready", "%s is on HOME, but its files couldn't be switched in: %s\n\nChoose it in "
                  "Hosts (-) and switch the game in.", name, err);
 out:
@@ -1085,8 +1103,8 @@ static void home_add_full(const HomeTarget *t0) {
     reload();
     if (!ok) message(C_BAD, "Not added", "%s%s", err, converted ? "\n\nThe game is in the library." : "");
     else message(C_ACCENT, "Added to HOME", "%s is on the HOME menu, all of it %s. %s\n\nIt has its own save there, "
-                 "separate from SeedSwap's.%s%s%s", res.name, home_where_name(res.where), home_start_note(), hidden,
-                 res.icon < 0 ? "\n\nIt has the dump's icon: the new one couldn't be put in." : "",
+                 "separate from SeedSwap's.%s%s%s%s", res.name, home_where_name(res.where), home_start_note(), hidden,
+                 home_kept_note(res.icon), home_kept_name(res.named),
                  nup ? "\n\nIts copy in the library isn't needed for this (Library, Y deletes it)." : "");
 out:
     plat_keep_awake(false);
@@ -2517,8 +2535,10 @@ static bool https_progress(size_t bytes, size_t total, void *user) {
     return home_progress(total ? (float)bytes / (float)total : -1.0f, text);
 }
 
+// The name (a .nup's, unless one was typed) and the icon: the store's page for the title ID, else the store's search
+// by the game's name (the typed one, else the downloaded one, else the dump's).
 static void home_style_download(void) {
-    char name[128], publisher[96] = "", nerr[200] = "", ierr[200] = "";
+    char name[128], publisher[96] = "", nerr[200] = "", ierr[400] = "", found[96] = "";
     bool only = U.hs_icon_only, get_name = !only && !U.hs_name_typed, got_name = false;
     begin_progress(get_name ? "Downloading the name and icon" : "Downloading the icon");
     if (get_name) {
@@ -2532,10 +2552,25 @@ static void home_style_download(void) {
     uint32_t languages = 0;
     bool got_icon = titleinfo_fetch_icon(U.hs_id, &jpeg, &jn, publisher, sizeof(publisher), only ? NULL : &languages,
                                         https_progress, "The icon", ierr, sizeof(ierr));
+    const char *by = got_name ? name : U.hs_name[0] ? U.hs_name : U.hs_dump_name;
+    if (!got_icon && by[0] && !nsp_name_is_id(by)) {
+        char serr[200] = "";
+        size_t il = strlen(ierr);
+        progress_cb(get_name ? 0.75f : 0.5f, "The icon, from Nintendo's US store search");
+        got_icon = titleinfo_search_icon(by, (U.hs_id >> 56) == 0x04, &jpeg, &jn, found, sizeof(found),
+                                         publisher[0] ? NULL : publisher, sizeof(publisher), https_progress, "The icon",
+                                         serr, sizeof(serr));
+        if (!got_icon) snprintf(ierr + il, sizeof(ierr) - il, "%s%s", il ? " " : "", serr);
+        else app_log("HOME icon for %016llx: found as \"%s\" by the name \"%s\"", (unsigned long long)U.hs_id, found, by);
+    }
     if (languages) U.hs_store_languages = languages;
     if (got_name) snprintf(U.hs_name, sizeof(U.hs_name), "%s", name);
     if (publisher[0]) snprintf(U.hs_publisher, sizeof(U.hs_publisher), "%s", publisher);
-    if (got_icon) hs_icon_set(jpeg, jn, "from Nintendo's store");
+    if (got_icon && found[0]) {
+        char from[sizeof(U.hs_icon_from)];
+        snprintf(from, sizeof(from), "%s, from the store's search", found);
+        hs_icon_set(jpeg, jn, from);
+    } else if (got_icon) hs_icon_set(jpeg, jn, "from Nintendo's store");
     if (only) {
         if (got_icon) U.hs_status[0] = 0;
         else snprintf(U.hs_status, sizeof(U.hs_status), "No icon: %s", ierr);
