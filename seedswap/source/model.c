@@ -175,7 +175,8 @@ static void host_dress(const Host *h) {
     size_t hn = 0, gn = 0;
     if (!klfs_set_replace(h->dir, true)) app_log("ERROR host %s: romfs.replace could not be made", h->hex);
     snprintf(exefs, sizeof(exefs), "%s/exefs.nsp", h->dir);
-    bool have = h->npdm && hosts_npdm(h, &host, &hn, err, sizeof(err)) && exefs_read_npdm(exefs, &game, &gn) &&
+    // (a stray Switch 2 Edition folder never runs, and the NPDM known for it is its 0x04 program's: none there)
+    bool have = !h->stray && h->npdm && hosts_npdm(h, &host, &hn, err, sizeof(err)) && exefs_read_npdm(exefs, &game, &gn) &&
                 npdm_for_game(host, hn, game, gn, false, &made);
     if (!klfs_set_npdm(h->dir, have ? made : NULL, have ? hn : 0))
         app_log("ERROR host %s: exefs/main.npdm could not be %s", h->hex, have ? "written" : "removed");
@@ -610,7 +611,7 @@ void lib_load(Library *L) {
         if (act && act->romfs_size >= 0 && act->romfs_size != h->overlay_romfs) {
             program = folder_program(h->dir);
             // games converted before 1.2.0 carry the host's NPDM
-            if (program && (program == act->title_id || program == h->id)) {
+            if (program && (program == act->title_id || program == h->id || program == h->run)) {
                 host_note("host %s: %s's romfs.bin is %lld bytes, game.ini said %lld; exefs.nsp is program %016llx, "
                           "so it is that game", h->hex, act->id, (long long)h->overlay_romfs, (long long)act->romfs_size,
                           (unsigned long long)program);
@@ -997,17 +998,7 @@ bool lib_mods_apply(Library *L, int idx, const ModSet *set, ProgressFn cb, ModRe
 }
 
 // The console's installed games, read once
-static const AppEntry *console_apps(int *n) {
-    static AppEntry *apps;
-    static int napps = -1;
-    if (napps < 0) {
-        apps = malloc(256 * sizeof(AppEntry));
-        napps = apps ? apps_list(apps, 256) : 0;
-        if (napps < 0) napps = 0;
-    }
-    *n = napps;
-    return apps;
-}
+static const AppEntry *console_apps(int *n) { return hosts_console_apps(n); }
 
 const char *lib_console_name(uint64_t id) {
     int napps;
@@ -1046,14 +1037,15 @@ void lib_log_error_reports(void) {
 }
 
 // A Switch 2 Edition: a 0x01 game with its 0x04 program installed beside it, which the console starts instead
-// (so kaiHEN reads the 0x04 folder, not the one SeedSwap fills: issue 23), or that 0x04 program. nx2-flow runs a
-// game made for Switch 2 only in another such game, never in an Edition.
+// (so kaiHEN reads the 0x04 folder: issue 23), or that 0x04 program. As a host it is listed by its 0x01 record
+// and runs as the 0x04 program (Host.run), a Switch 2 host, as nx2-flow's hosts do.
+// The other record is matched by folder, as nx2-flow's has() does: an Edition's 0x04 program ends in 1 to F (nup.c).
 static bool edition_in(const AppEntry *apps, int n, uint64_t id) {
     unsigned ns = (unsigned)(id >> 56);
     if (ns != 0x01 && ns != 0x04) return false;
-    uint64_t other = (id & 0x00FFFFFFFFFFFFFFull) | (uint64_t)(ns == 0x01 ? 0x04 : 0x01) << 56;
+    unsigned other = ns == 0x01 ? 0x04 : 0x01;
     for (int i = 0; i < n; i++)
-        if (apps[i].id == other) return true;
+        if (apps[i].id >> 56 == other && !((apps[i].id ^ id) & 0x00fffffffffff000ull)) return true;
     return false;
 }
 
@@ -1112,7 +1104,7 @@ const char *lib_kaihen_blocker(const Library *L, const KaihenTitle *t) {
     if (!L->hs.klfs_on) return lib_klfs_off(L);
     for (int i = 0; i < L->hs.count; i++) {
         const Host *h = &L->hs.list[i];
-        if ((h->id & ~0xfffull) != (t->id & ~0xfffull) || !h->overlay_present) continue;
+        if (strcasecmp(h->dir, t->dir) || !h->overlay_present) continue;
         snprintf(why, sizeof(why), "%s has a game in it. Switch it back to itself first.", h->name);
         return why;
     }
@@ -1146,19 +1138,35 @@ static const char *switch_blocker(const Library *L, int idx, bool moving) {
     }
     // A game runs under its host's identity, and only a 0x01 host gives it the Switch 1 compatibility
     // layer, so a game and its host have to be the same kind: Switch 2 games in a Switch 2 host,
-    // Switch 1 games in a Switch 1 host. Said before the fixable blockers below, because this one isn't.
+    // Switch 1 games in a Switch 1 host. The kind is the program that starts: a Switch 2 Edition's 0x04
+    // one. Said before the fixable blockers below, because this one isn't.
     if (!g->builtin) {
-        unsigned hns = (unsigned)(H->id >> 56), gns = (unsigned)(g->title_id >> 56);
+        unsigned hns = (unsigned)(H->run >> 56), gns = (unsigned)(g->title_id >> 56);
+        if (H->stray) {
+            snprintf(why, sizeof(why), "%s starts its Switch 2 Edition, so the Switch 1 game SeedSwap put in it never "
+                     "runs. Switch %s back to itself first; then it runs Switch 2 games.", H->name, H->name);
+            return why;
+        }
+        // the exact program comes from the console only (hosts.h): SeedSwap started over the Edition
+        if (H->run_unknown) {
+            snprintf(why, sizeof(why), "SeedSwap doesn't know which Switch 2 program %s starts yet. Hold R while you "
+                     "start %s, open SeedSwap from there once, and it can run Switch 2 games.", H->name, H->name);
+            return why;
+        }
         if (!g->title_id && hns != 0x01)
             return "SeedSwap doesn't know this game's title ID, so it can't go in a Switch 2 host.";
         if (g->title_id && gns != hns) {
-            snprintf(why, sizeof(why), "%s is a Switch %s title, so it only runs Switch %s games.", H->name,
-                     hns == 0x01 ? "1" : "2", hns == 0x01 ? "1" : "2");
+            if (H->edition)
+                snprintf(why, sizeof(why), "%s starts its Switch 2 Edition, so it only runs Switch 2 games.", H->name);
+            else
+                snprintf(why, sizeof(why), "%s is a Switch %s title, so it only runs Switch %s games.", H->name,
+                         hns == 0x01 ? "1" : "2", hns == 0x01 ? "1" : "2");
             return why;
         }
+        // its 0x04 record is a host of its own (hosts.c host_edition), which has the folder that starts
         if (hns == 0x01 && lib_is_edition(H->id)) {
             snprintf(why, sizeof(why), "%s has its Switch 2 Edition installed, which starts instead, so it can't run "
-                     "another game. Choose another host (-).", H->name);
+                     "another game. Its Switch 2 Edition is a host too: choose that one (-).", H->name);
             return why;
         }
     }
@@ -1401,7 +1409,7 @@ bool lib_host_adds_settings(const Game *g, const Host *H, char *desc, size_t n) 
     CompatWords host, own;
     char why[200];
     desc[0] = 0;
-    if (g->builtin || !g->title_id || cw_for_game(H->id, H->id, 0, &host, why, sizeof(why)) != CW_FOUND) return false;
+    if (g->builtin || !g->title_id || cw_for_game(H->run, H->run, 0, &host, why, sizeof(why)) != CW_FOUND) return false;
     uint64_t game[CW_FIELDS] = {0}, extra[CW_FIELDS];
     if (g->has_compat_words) memcpy(game, g->compat_words, sizeof(game));
     else if (cw_for_game(g->title_id, g->title_id, g->version_code > 0 ? (uint64_t)g->version_code : 0, &own, why,
@@ -1459,8 +1467,8 @@ bool lib_switch(Library *L, int idx, ProgressFn cb, char *err, size_t errn) {
         snprintf(exefs, sizeof(exefs), "%s/exefs.nsp", gdir);
         int changes = 0;
         char e2[300] = "";
-        if (H->id >> 56 == 0x04) {   // the console's Switch 1 patcher never runs for it
-        } else if (!hosts_patch_check(exefs, gdir, H->id, &changes, cb, e2, sizeof(e2))) {
+        if (H->run >> 56 == 0x04) {   // the console's Switch 1 patcher never runs for it
+        } else if (!hosts_patch_check(exefs, gdir, H->run, &changes, cb, e2, sizeof(e2))) {
             app_log("host patch check: %s", e2);
             snprintf(L->switch_note, sizeof(L->switch_note), "%s", e2);
         } else if (changes) {
@@ -1597,7 +1605,7 @@ bool lib_adopt_unknown(Library *L, int idx, char *err, size_t errn) {
     bool copy = false;
     for (int i = 0; i < L->count; i++)
         copy |= !L->games[i].unknown && !L->games[i].builtin && L->games[i].title_id == program;
-    if (program == h->id && !copy) program = 0;   // the host's NPDM (converted before 1.2.0): not the game's own
+    if ((program == h->id || program == h->run) && !copy) program = 0;   // the host's NPDM (converted before 1.2.0)
     char id[24] = "", gdir[160] = "", when[32];
     for (int n = 1; n < 100 && !id[0]; n++) {
         if (!program) snprintf(id, sizeof(id), "kept-%d", n);
@@ -1723,11 +1731,19 @@ int lib_host_candidates(const Library *L, AppEntry *out, int max) {
         uint64_t id = all[i].id;
         unsigned ns = (unsigned)(id >> 56);
         if (hosts_find(&L->hs, id) >= 0 || (ns != 0x01 && ns != 0x04) || (id & 0xfff)) continue;  // applications only
-        if (L->hs.klfs_on && !klfs_serves(id)) continue;   // a Switch 1 game under kaiHEN 20261128
+        // A Switch 2 Edition is offered once, by its 0x01 record (its name, its saves), and runs as its 0x04
+        // program, a Switch 2 host (hosts.c host_edition). Neither record is offered when the other is a host.
         if (edition_in(all, n, id)) {
+            uint64_t folder = hosts_edition_folder(id, all, n);
+            bool listed = false;
+            for (int h = 0; h < L->hs.count; h++)
+                listed |= L->hs.list[h].id >> 56 == 0x04 && !((L->hs.list[h].id ^ id) & 0x00fffffffffff000ull);
+            if (!folder || listed || (L->hs.klfs_on && !klfs_serves(folder))) continue;
             editions++;
+            out[k++] = all[i];
             continue;
         }
+        if (L->hs.klfs_on && !klfs_serves(id)) continue;   // a Switch 1 game under kaiHEN 20261128
         // Switch 1 and Switch 2 titles are both offered, but a game only ever goes into a host of its
         // own kind (switch_blocker): a 0x01 host gives its game the Switch 1 compatibility layer, a
         // 0x04 host runs its game natively and so can only hold a Switch 2 game. A 0x01 title the
@@ -1749,14 +1765,14 @@ int lib_host_candidates(const Library *L, AppEntry *out, int max) {
     if (n >= 0 && !logged && (mismatch || unknown || s2[0] || editions)) {
         logged = true;
         app_log("host list: %d game(s) left out, ID and platform disagree%s%s; %d game(s) whose platform the console "
-                "didn't say; %d Switch 2 Edition ID(s) left out; Switch 2 IDs (platform):%s", mismatch,
+                "didn't say; %d Switch 2 Edition(s) offered as Switch 2 hosts; Switch 2 IDs (platform):%s", mismatch,
                 mismatch ? ":" : "", left, unknown, editions, s2[0] ? s2 : " none");
     }
     return n < 0 ? -1 : k;
 }
 
 bool lib_host_add(Library *L, uint64_t id, const char *name, char *err, size_t errn) {
-    char hex[17], path[96], ini[160];
+    char hex[17], path[96];
     if (hosts_find(&L->hs, id) >= 0) {
         snprintf(err, errn, "That game is a host already.");
         return false;
@@ -1774,12 +1790,9 @@ bool lib_host_add(Library *L, uint64_t id, const char *name, char *err, size_t e
     hosts_hex(id, hex);
     snprintf(path, sizeof(path), "%s/%s", HOSTS_DIR, hex);
     mkdirs(VFS_SD, path);
-    // no name from the console: none kept, so a later start can still ask for it (hosts.c host_name)
-    if (name && name[0] && strcasecmp(name, hex)) {
-        snprintf(path, sizeof(path), "%s/%s/host.ini", HOSTS_DIR, hex);
-        snprintf(ini, sizeof(ini), "name=%s\n", name);
-        write_text(VFS_SD, path, ini);
-    }
+    // no name from the console: none kept, so a later start can still ask for it (hosts.c host_name). The
+    // file's other lines stay (an Edition's program=).
+    if (name && name[0] && strcasecmp(name, hex)) hosts_ini_set(id, "name", name);
     app_log("host added: %s (%s)", hex, name ? name : "");
     lib_load(L);
     int i = hosts_find(&L->hs, id);

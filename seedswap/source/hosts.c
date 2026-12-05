@@ -197,13 +197,29 @@ static bool exists(const char *path) {
 
 // ---- the host list
 
+static void host_set_run(Host *h, uint64_t run) {
+    h->run = run;
+    hosts_hex(run, h->run_hex);
+    klfs_dir(run, h->dir, sizeof(h->dir));
+}
+
 static void host_init(Host *h, uint64_t id) {
     memset(h, 0, sizeof(*h));
     h->id = id;
-    char hex[17];
-    hosts_hex(id, hex);
-    memcpy(h->hex, hex, sizeof(hex));
-    klfs_dir(id, h->dir, sizeof(h->dir));
+    hosts_hex(id, h->hex);
+    host_set_run(h, id);
+}
+
+const AppEntry *hosts_console_apps(int *n) {
+    static AppEntry *apps;
+    static int napps = -1;
+    if (napps < 0) {
+        apps = malloc(256 * sizeof(AppEntry));
+        napps = apps ? apps_list(apps, 256) : 0;
+        if (napps < 0) napps = 0;
+    }
+    *n = napps;
+    return apps;
 }
 
 static bool parse_id(const char *s, uint64_t *id) {
@@ -212,6 +228,104 @@ static bool parse_id(const char *s, uint64_t *id) {
         if (!((s[i] >= '0' && s[i] <= '9') || (s[i] >= 'a' && s[i] <= 'f') || (s[i] >= 'A' && s[i] <= 'F'))) return false;
     *id = strtoull(s, NULL, 16);
     return *id != 0;
+}
+
+// The same title's folder: all but the first byte (01, 04) and the last three digits (the program).
+static bool same_folder(uint64_t a, uint64_t b) { return !((a ^ b) & 0x00fffffffffff000ull); }
+
+uint64_t hosts_edition_folder(uint64_t id, const AppEntry *apps, int n) {
+    if (id >> 56 != 0x01 || (id & 0xfff)) return 0;
+    for (int i = 0; i < n; i++)
+        if (apps[i].id >> 56 == 0x04 && same_folder(apps[i].id, id))
+            return (id & 0x00ffffffffffffffull) | 0x0400000000000000ull;
+    return 0;
+}
+
+bool hosts_ini_set(uint64_t id, const char *key, const char *value) {
+    char p[96], hex[17];
+    hosts_hex(id, hex);
+    snprintf(p, sizeof(p), "%s/%s", HOSTS_DIR, hex);
+    mkdirs(VFS_SD, p);
+    snprintf(p, sizeof(p), "%s/%s/host.ini", HOSTS_DIR, hex);
+    char *ini = read_text(VFS_SD, p, 4096);
+    ini_text_set(&ini, key, value);
+    bool ok = ini && write_text(VFS_SD, p, ini);
+    free(ini);
+    return ok;
+}
+
+uint64_t hosts_edition_program(uint64_t record) {
+    char p[96], v[24] = "", hex[17];
+    uint64_t kept = 0, own = plat_own_program();
+    hosts_hex(record, hex);
+    snprintf(p, sizeof(p), "%s/%s/host.ini", HOSTS_DIR, hex);
+    char *ini = read_text(VFS_SD, p, 4096);
+    if (ini && ini_get(ini, "program", v, sizeof(v)) && parse_id(v, &kept) && (kept >> 56 != 0x04 || !same_folder(kept, record)))
+        kept = 0;
+    free(ini);
+    if (own >> 56 != 0x04 || !same_folder(own, record)) return kept;
+    if (own != kept) {
+        char ownhex[17];
+        hosts_hex(own, ownhex);
+        bool ok = hosts_ini_set(record, "program", ownhex);
+        app_log("host %s: SeedSwap runs over its Switch 2 Edition, program %s%s", hex, ownhex,
+                ok ? "" : " (it couldn't be kept in host.ini)");
+    }
+    return own;
+}
+
+// A game SeedSwap put into a kaiHEN folder: its two files, with romfs.replace or the NPDM mark beside them.
+static bool seedswap_game_in(const char *dir) {
+    char p[128];
+    bool marked, files, d = false;
+    snprintf(p, sizeof(p), "%s/romfs.replace", dir);
+    marked = exists(p);
+    snprintf(p, sizeof(p), "%s/" KLFS_NPDM_MARK, dir);
+    marked |= exists(p);
+    snprintf(p, sizeof(p), "%s/exefs.nsp", dir);
+    files = exists(p);
+    snprintf(p, sizeof(p), "%s/romfs.bin", dir);
+    files &= vfs_stat(VFS_SD, p, &d, NULL) == 0;
+    return marked && files;
+}
+
+// A listed host's folder: the one kaiHEN reads for it, or the one its record names.
+static bool folder_hosted(const HostSet *s, uint64_t folder) {
+    for (int i = 0; i < s->count; i++)
+        if (!((s->list[i].id ^ folder) & ~0xfffull) || !((s->list[i].run ^ folder) & ~0xfffull)) return true;
+    return false;
+}
+
+// A Switch 2 Edition's record runs as its 04 program (hosts.h). A game an older SeedSwap put into its 01 folder,
+// which kaiHEN never reads for it (issue 23), keeps that folder as the host's until it is switched out: the game
+// files are found where they are, and switching it back to itself puts them home.
+static void host_edition(const HostSet *s, Host *h, const AppEntry *apps, int napps) {
+    static uint64_t said[HOSTS_MAX];   // once a run for each host: the library is loaded often
+    static int said_count;
+    uint64_t folder = hosts_edition_folder(h->id, apps, napps);
+    if (!folder) return;
+    // its 04 record listed as a host of its own (SeedSwap before 1.5.0 offered it): that host has the folder
+    for (int i = 0; i < s->count; i++)
+        if (s->list[i].id >> 56 == 0x04 && same_folder(s->list[i].id, folder)) return;
+    uint64_t run = hosts_edition_program(h->id);
+    char own[64], p[96];
+    snprintf(own, sizeof(own), "%s", h->dir);
+    host_set_run(h, run ? run : folder);
+    h->edition = true;
+    h->run_unknown = !run;
+    snprintf(p, sizeof(p), "%s/exefs.nsp", h->dir);
+    h->stray = seedswap_game_in(own) && !exists(p);
+    if (h->stray) snprintf(h->dir, sizeof(h->dir), "%s", own);
+    bool before = false;
+    for (int i = 0; i < said_count; i++) before |= said[i] == h->id;
+    if (before) return;
+    if (said_count < HOSTS_MAX) said[said_count++] = h->id;
+    if (run)
+        app_log("host %s: a Switch 2 Edition, it starts as %s%s", h->hex, h->run_hex,
+                h->stray ? "; the game in its Switch 1 folder never runs and stays there until it is switched out" : "");
+    else
+        app_log("host %s: a Switch 2 Edition SeedSwap hasn't been started over yet, so its program isn't known; it takes "
+                "no game until then%s", h->hex, h->stray ? "; the game in its Switch 1 folder never runs" : "");
 }
 
 int hosts_find(const HostSet *s, uint64_t id) {
@@ -225,7 +339,7 @@ static int g_patches = -1;   // kaiHEN's own signature patches, asked when the h
 
 // host.ini's name, else Seedsow's own, else the console's (then kept in host.ini), else the ID. An ID kept as the
 // name (1.3.0 did that for a host added while the console gave no name) counts as no name.
-static void host_name(Host *h, AppEntry *apps, int *napps) {
+static void host_name(Host *h, const AppEntry *apps, int napps) {
     char p[96];
     snprintf(p, sizeof(p), "%s/%s/host.ini", HOSTS_DIR, h->hex);
     char *ini = read_text(VFS_SD, p, 4096);
@@ -234,16 +348,10 @@ static void host_name(Host *h, AppEntry *apps, int *napps) {
     if (!strcasecmp(h->name, h->hex)) h->name[0] = 0;
     if (h->name[0]) return;
     if (h->id == SEEDSOW_TITLE) { snprintf(h->name, sizeof(h->name), "Seedsow Lullaby"); return; }
-    if (*napps < 0) *napps = apps_list(apps, 256);
-    for (int i = 0; i < *napps; i++)
+    for (int i = 0; i < napps; i++)
         if (apps[i].id == h->id && apps[i].name[0]) {
             snprintf(h->name, sizeof(h->name), "%s", apps[i].name);
-            char text[160];
-            snprintf(text, sizeof(text), "name=%s\n", h->name);
-            snprintf(p, sizeof(p), "%s/%s", HOSTS_DIR, h->hex);
-            mkdirs(VFS_SD, p);
-            snprintf(p, sizeof(p), "%s/%s/host.ini", HOSTS_DIR, h->hex);
-            write_text(VFS_SD, p, text);
+            hosts_ini_set(h->id, "name", h->name);
             return;
         }
     snprintf(h->name, sizeof(h->name), "%s", h->hex);
@@ -279,47 +387,43 @@ void hosts_load(HostSet *s) {
     int nown = klfs_hosts_read(own, HOSTS_MAX);
     for (int i = 0; i < nown && s->count < HOSTS_MAX; i++)
         if (hosts_find(s, own[i]) < 0) host_init(&s->list[s->count++], own[i]);
+    int napps = 0;
+    const AppEntry *apps = hosts_console_apps(&napps);
+    for (int i = 0; i < s->count; i++) host_edition(s, &s->list[i], apps, napps);
     // A kaiHEN folder holding a game SeedSwap put there (its two files and romfs.replace or the NPDM mark) is a
     // host's even when no list names it any more, as on a card set up again without the old loader's hosts.ini.
+    // A Switch 2 Edition's 04 folder is its 01 record's.
     VfsEntry *ents = NULL;
     int ne = 0;
     if (vfs_list(VFS_SD, KLFS_CONTENTS, &ents, &ne) != 0) ne = 0;
     for (int i = 0; i < ne && s->count < HOSTS_MAX; i++) {
         uint64_t id;
-        char dir[64], p[128];
-        if (!ents[i].is_dir || !parse_id(ents[i].name, &id) || !klfs_covers(id) || hosts_find(s, id) >= 0) continue;
+        char dir[64];
+        if (!ents[i].is_dir || !parse_id(ents[i].name, &id) || !klfs_covers(id) || folder_hosted(s, id)) continue;
         klfs_dir(id, dir, sizeof(dir));
         if (strcasecmp(dir + sizeof(KLFS_CONTENTS), ents[i].name)) continue;   // the folder of that very ID
-        bool marked, files, d = false;
-        snprintf(p, sizeof(p), "%s/romfs.replace", dir);
-        marked = exists(p);
-        snprintf(p, sizeof(p), "%s/" KLFS_NPDM_MARK, dir);
-        marked |= exists(p);
-        snprintf(p, sizeof(p), "%s/exefs.nsp", dir);
-        files = exists(p);
-        snprintf(p, sizeof(p), "%s/romfs.bin", dir);
-        files &= vfs_stat(VFS_SD, p, &d, NULL) == 0;
-        if (!marked || !files || !klfs_hosts_add(id)) continue;
-        host_init(&s->list[s->count++], id);
-        app_log("host %s: SeedSwap's game files are in %s, but no host list named it; it is a host again", s->list[s->count - 1].hex, dir);
+        uint64_t record = (id & 0x00ffffffffffffffull) | 0x0100000000000000ull;
+        if (id >> 56 != 0x04 || hosts_edition_folder(record, apps, napps) != id) record = id;
+        if (!seedswap_game_in(dir) || !klfs_hosts_add(record)) continue;
+        Host *h = &s->list[s->count++];
+        host_init(h, record);
+        host_edition(s, h, apps, napps);
+        app_log("host %s: SeedSwap's game files are in %s, but no host list named it; it is a host again", h->hex, dir);
     }
     free(ents);
     s->ini = s->count > 0;
     if (!s->count) host_init(&s->list[s->count++], SEEDSOW_TITLE);
-    AppEntry *apps = malloc(256 * sizeof(AppEntry));
-    int napps = -1;
     char p[96];
     for (int i = 0; i < s->count; i++) {
         Host *h = &s->list[i];
-        if (apps) host_name(h, apps, &napps);
-        else snprintf(h->name, sizeof(h->name), "%s", h->id == SEEDSOW_TITLE ? "Seedsow Lullaby" : h->hex);
-        h->klfs = klfs_serves(h->id);
+        host_name(h, apps, napps);
+        h->klfs = klfs_serves(h->run);
         char q[96];
-        snprintf(p, sizeof(p), "%s/%s/main.npdm", HOSTS_DIR, h->hex);
-        snprintf(q, sizeof(q), "%s/%s/codeinfo.bin", HOSTS_DIR, h->hex);
-        h->npdm = (exists(p) && exists(q)) || (h->id == SEEDSOW_TITLE && (exists(p) || seedsow_npdm(NULL, NULL)));
+        snprintf(p, sizeof(p), "%s/%s/main.npdm", HOSTS_DIR, h->run_hex);
+        snprintf(q, sizeof(q), "%s/%s/codeinfo.bin", HOSTS_DIR, h->run_hex);
+        h->npdm = !h->run_unknown &&
+                  ((exists(p) && exists(q)) || (h->id == SEEDSOW_TITLE && (exists(p) || seedsow_npdm(NULL, NULL))));
     }
-    free(apps);
 }
 
 // ---- a host's NPDM
@@ -341,11 +445,15 @@ bool hosts_npdm(const Host *h, uint8_t **out, size_t *n, char *err, size_t errn)
     char p[128], why[120], text[320];
     void *npdm = NULL, *info = NULL;
     size_t nn = 0, in = 0;
-    snprintf(p, sizeof(p), "%s/%s/main.npdm", HOSTS_DIR, h->hex);
+    if (h->run_unknown) {   // its program isn't known: nothing is read for a guessed ID
+        snprintf(text, sizeof(text), "%s's permissions aren't known.", h->name);
+        return say(err, errn, text);
+    }
+    snprintf(p, sizeof(p), "%s/%s/main.npdm", HOSTS_DIR, h->run_hex);
     if (read_blob(VFS_SD, p, 0x10000, &npdm, &nn)) {
-        snprintf(p, sizeof(p), "%s/%s/codeinfo.bin", HOSTS_DIR, h->hex);
+        snprintf(p, sizeof(p), "%s/%s/codeinfo.bin", HOSTS_DIR, h->run_hex);
         bool have_info = read_blob(VFS_SD, p, 0x1000, &info, &in);
-        bool ok = npdm_host_ok(npdm, nn, h->id, have_info ? info : NULL, in, why, sizeof(why)) &&
+        bool ok = npdm_host_ok(npdm, nn, h->run, have_info ? info : NULL, in, why, sizeof(why)) &&
                   (have_info || (h->id == SEEDSOW_TITLE && host_npdm_valid(npdm, nn)));
         free(info);
         if (ok) {
@@ -401,7 +509,7 @@ static bool seedsow_npdm(uint8_t **out, size_t *n) {
 
 static bool store_host(Host *host, const uint8_t *npdm, size_t nn, const uint8_t *info, size_t in, const char *from) {
     char dir[96], p[128], ini[200];
-    snprintf(dir, sizeof(dir), "%s/%s", HOSTS_DIR, host->hex);
+    snprintf(dir, sizeof(dir), "%s/%s", HOSTS_DIR, host->run_hex);
     mkdirs(VFS_SD, dir);
     snprintf(p, sizeof(p), "%s/codeinfo.bin", dir);
     bool ok = write_file(p, info, in);
@@ -428,9 +536,9 @@ static bool kept_same(const Host *h, const uint8_t *npdm, size_t nn, const uint8
     char p[128];
     void *a = NULL, *b = NULL;
     size_t an = 0, bn = 0;
-    snprintf(p, sizeof(p), "%s/%s/main.npdm", HOSTS_DIR, h->hex);
+    snprintf(p, sizeof(p), "%s/%s/main.npdm", HOSTS_DIR, h->run_hex);
     bool same = read_blob(VFS_SD, p, 0x10000, &a, &an) && an == nn && !memcmp(a, npdm, nn);
-    snprintf(p, sizeof(p), "%s/%s/codeinfo.bin", HOSTS_DIR, h->hex);
+    snprintf(p, sizeof(p), "%s/%s/codeinfo.bin", HOSTS_DIR, h->run_hex);
     same = same && read_blob(VFS_SD, p, 0x1000, &b, &bn) && bn == 0x1a4 && !memcmp(b, info, 0x1a4);
     free(a);
     free(b);
@@ -442,7 +550,7 @@ static bool learn(Host *h, const uint8_t *npdm, size_t nn, const uint8_t *info, 
     static int refused_count;
     char why[120] = "";
     if (kept_same(h, npdm, nn, info)) return false;
-    if (!npdm_host_ok(npdm, nn, h->id, info, 0x1a4, why, sizeof(why))) {
+    if (!npdm_host_ok(npdm, nn, h->run, info, 0x1a4, why, sizeof(why))) {
         bool said = false;
         for (int i = 0; i < refused_count; i++) said |= refused[i] == h->id;
         if (!said) {
@@ -456,10 +564,11 @@ static bool learn(Host *h, const uint8_t *npdm, size_t nn, const uint8_t *info, 
 
 bool hosts_request(const Host *h) {
     char p[128], dir[64];
-    klfs_signature_data_path(h->id, p, sizeof(p));
+    if (h->run_unknown) return false;   // kaiHEN names the file by the exact program
+    klfs_signature_data_path(h->run, p, sizeof(p));
     if (h->npdm || exists(p)) return true;
     if (!h->klfs || g_patches != 1) return false;
-    klfs_dir(h->id, dir, sizeof(dir));
+    klfs_dir(h->run, dir, sizeof(dir));
     mkdirs(VFS_SD, dir);
     uint8_t *zero = calloc(1, KLFS_SIGNATURE_DATA_BYTES);
     bool ok = zero && write_file(p, zero, KLFS_SIGNATURE_DATA_BYTES);
@@ -475,20 +584,20 @@ int hosts_import(HostSet *s) {
     int stored = 0;
     for (int i = 0; i < s->count; i++) {
         Host *h = &s->list[i];
-        if (!klfs_covers(h->id)) continue;
+        if (!klfs_covers(h->run) || h->run_unknown) continue;
         bool before = false;
         for (int k = 0; k < asked_count; k++) before |= asked[k] == h->id;
         if (!before && !h->npdm) {
             if (asked_count < HOSTS_MAX) asked[asked_count++] = h->id;
             uint8_t *npdm = NULL, info[0x1a4];
             size_t nn = 0;
-            if (plat_read_program_policy(h->id, &npdm, &nn, info) == 0) stored += learn(h, npdm, nn, info, "the console");
+            if (plat_read_program_policy(h->run, &npdm, &nn, info) == 0) stored += learn(h, npdm, nn, info, "the console");
             free(npdm);
         }
         char p[128];
         void *d = NULL;
         size_t n = 0;
-        klfs_signature_data_path(h->id, p, sizeof(p));
+        klfs_signature_data_path(h->run, p, sizeof(p));
         if (!read_blob(VFS_SD, p, KLFS_SIGNATURE_DATA_BYTES, &d, &n)) continue;
         const uint8_t *b = d;
         uint32_t nn = n >= 0x1a8 ? rd32(b + 0x1a4) : 0;

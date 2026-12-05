@@ -14,6 +14,14 @@
 //  * The system patches a Switch 1 program by the ID it runs as (cmptldr), so a host that has
 //    patches of its own would have them put into the hosted game; hosts_patch_check runs the patcher
 //    with the host's ID on the game's code and refuses the pair when it would change anything.
+//  * A Switch 2 Edition (a 01 game with its 04 program installed beside it) starts that 04 program, as
+//    nx2-flow's run_id has it: kaiHEN reads the 04 folder, Loader checks the 04 NPDM and the game runs as a
+//    Switch 2 program, so the host takes Switch 2 games. It stays listed, named and saved by its 01 record,
+//    the title HOME starts and its saves belong to. Host.run is the program that starts; Host.id the record.
+//    That program's exact ID is 04<id>00N, N not known from the record (nup.c: an Edition's program is 1 to
+//    F), so it is taken only from the console, as nx2-flow does: SeedSwap's own process runs as it when the
+//    Homebrew Menu was started over the Edition (plat_own_program). It is kept in the record's host.ini
+//    (program=) for later starts over other games. Until then the Edition takes no game.
 // Plain C over the platform's file calls, so the PC tests run the same code.
 #pragma once
 #include "klfs.h"
@@ -26,10 +34,17 @@
 // HOSTS_DIR, LEGACY_HOST_NPDM (util.h): SS_ROOT/hosts, SS_ROOT/system/seedsow-main.npdm
 
 typedef struct {
-    uint64_t id;
+    uint64_t id;           // its record: the host list, its name, its saves, state.ini
     char hex[17];
+    uint64_t run;          // the program the console starts for it: a Switch 2 Edition's 04 one, else id
+    char run_hex[17];      // names SD:/seedswap/hosts/<run_hex>/, where its NPDM and code data are kept
+    bool edition;          // a Switch 2 Edition's record: run is its 04 program
+    bool run_unknown;      // an Edition SeedSwap hasn't been started over yet: run is only its folder's
+                           // 04<id>000, not the program; it takes no game (hosts_edition_program)
     char name[64];
-    char dir[64];          // its folder (klfs_dir)
+    char dir[64];          // its folder (klfs_dir of run), or the stray one below
+    bool stray;            // a Switch 2 Edition whose 01 folder still holds a game SeedSwap put there before:
+                           // dir is that folder, which never runs, until the game is switched out of it
     bool npdm;             // its main.npdm (and code data) is on the SD card (hosts_npdm checks them when read)
     // filled by lib_load (model.c)
     char active_id[24];    // state.ini: the game in its folder
@@ -52,6 +67,18 @@ typedef struct {
 // the console's list of installed games) and whether their NPDM is known.
 void hosts_load(HostSet *s);
 int hosts_find(const HostSet *s, uint64_t id);
+// The console's installed games, listed once a run (each one's name comes from its control data, which takes a
+// while). NULL with *n 0 when they can't be listed.
+const AppEntry *hosts_console_apps(int *n);
+// A Switch 2 Edition's 01 record `id` (a 04 record of its folder in apps beside it): its folder's 04<id>000,
+// else 0.
+uint64_t hosts_edition_folder(uint64_t id, const AppEntry *apps, int n);
+// The exact 04 program Switch 2 Edition `record` starts as, seen by the console: SeedSwap's own process when it
+// was started over that Edition (then kept as program= in SD:/seedswap/hosts/<record>/host.ini), else the one
+// kept. 0 when SeedSwap has never been started over it.
+uint64_t hosts_edition_program(uint64_t record);
+// Sets key=value in SD:/seedswap/hosts/<id>/host.ini, keeping its other lines.
+bool hosts_ini_set(uint64_t id, const char *key, const char *value);
 // Display name for a program ID: a host's name, else "0100…" in hex.
 void hosts_hex(uint64_t id, char out[17]);
 

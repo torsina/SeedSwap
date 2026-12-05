@@ -113,6 +113,10 @@ bool user_name(const Uid *uid, char *out, size_t n);  // profile nickname, false
 // above 0 = another (Switch 2), -1 = not known (the PC preview: SEEDSWAP_SWITCH2 lists Switch 2 IDs).
 typedef struct { uint64_t id; char name[64]; int platform; } AppEntry;
 int apps_list(AppEntry *out, int max);
+// The program SeedSwap's own process runs as (InfoType_ProgramId): the game the Homebrew Menu was started over,
+// as the console started it (a Switch 2 Edition's 04 program, not its 01 record). 0 when not known (the PC
+// preview reads SEEDSWAP_OWN_PROGRAM, 16 hex digits).
+uint64_t plat_own_program(void);
 
 // The console's newest error reports (erpt), newest first, read only: what a game that closed left behind. time:
 // seconds since 1970; code "2002-6400"; program its ID in hex. -1 when they can't be read (the PC preview:

@@ -171,7 +171,8 @@ int lib_kaihen_titles(const Library *L, KaihenTitle *out, int max);
 // none. The console's list is read once a run.
 const char *lib_console_name(uint64_t id);
 // A Switch 2 Edition on the console: a 0x01 game whose 0x04 program is installed beside it (that one starts), or
-// that 0x04 program. Neither is offered as a host (lib_host_candidates).
+// that 0x04 program. It is offered as a host by its 0x01 record, a Switch 2 host (lib_host_candidates, Host.run)
+// that takes games once SeedSwap has been started over it (hosts_edition_program).
 bool lib_is_edition(uint64_t id);
 // Logs the console's error reports that are new since SeedSwap last looked (SS_CONFIG/error-reports.txt keeps the
 // newest one's time), so a game that closed can be told by its error code.

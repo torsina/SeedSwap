@@ -687,6 +687,11 @@ int plat_error_reports(ErrorReport *out, int max) {
     return n;
 }
 
+uint64_t plat_own_program(void) {
+    u64 id = 0;
+    return R_SUCCEEDED(svcGetInfo(&id, InfoType_ProgramId, CUR_PROCESS_HANDLE, 0)) ? id : 0;
+}
+
 int apps_list(AppEntry *out, int max) {
     if (R_FAILED(nsInitialize())) return -1;
     NsApplicationControlData *cd = malloc(APPS_CONTROL_SIZE);
