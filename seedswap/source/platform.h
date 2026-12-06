@@ -117,6 +117,11 @@ int apps_list(AppEntry *out, int max);
 // as the console started it (a Switch 2 Edition's 04 program, not its 01 record). 0 when not known (the PC
 // preview reads SEEDSWAP_OWN_PROGRAM, 16 hex digits).
 uint64_t plat_own_program(void);
+// The content lists the console has for an installed game's record (ns' content meta status): each one's ID, type
+// (NcmContentMetaType: 0x80 application, 0x81 update, 0x82 add-on content) and version. The count, -1 when they
+// can't be read (the PC preview: none).
+typedef struct { uint64_t id; uint32_t version; uint8_t type, storage; } TitleContent;
+int plat_title_contents(uint64_t id, TitleContent *out, int max);
 
 // The console's newest error reports (erpt), newest first, read only: what a game that closed left behind. time:
 // seconds since 1970; code "2002-6400"; program its ID in hex. -1 when they can't be read (the PC preview:

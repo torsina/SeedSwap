@@ -233,12 +233,97 @@ static bool parse_id(const char *s, uint64_t *id) {
 // The same title's folder: all but the first byte (01, 04) and the last three digits (the program).
 static bool same_folder(uint64_t a, uint64_t b) { return !((a ^ b) & 0x00fffffffffff000ull); }
 
+// Switch 2 Editions found other than by a 04 record of their own in the console's list (one wasn't there for
+// Pokémon Legends: Z-A, 2026-12-06): their 01 records' contents hold a 04 one, or host.ini kept their program
+// (host_report). SeedSwap's own process running as the 04 program says so too (hosts_edition_seen).
+static uint64_t g_seen[HOSTS_MAX * 2];
+static int g_seen_count;
+
+static void edition_seen(uint64_t record) {
+    for (int i = 0; i < g_seen_count; i++)
+        if (same_folder(g_seen[i], record)) return;
+    if (g_seen_count < (int)(sizeof(g_seen) / sizeof(*g_seen))) g_seen[g_seen_count++] = record;
+}
+
+bool hosts_edition_seen(uint64_t id) {
+    if (id >> 56 != 0x01) return false;
+    uint64_t own = plat_own_program();
+    if (own >> 56 == 0x04 && same_folder(own, id)) return true;   // nx2-flow's read_host: started over the Edition
+    for (int i = 0; i < g_seen_count; i++)
+        if (same_folder(g_seen[i], id)) return true;
+    return false;
+}
+
 uint64_t hosts_edition_folder(uint64_t id, const AppEntry *apps, int n) {
     if (id >> 56 != 0x01 || (id & 0xfff)) return 0;
+    uint64_t folder = (id & 0x00ffffffffffffffull) | 0x0400000000000000ull;
     for (int i = 0; i < n; i++)
-        if (apps[i].id >> 56 == 0x04 && same_folder(apps[i].id, id))
-            return (id & 0x00ffffffffffffffull) | 0x0400000000000000ull;
-    return 0;
+        if (apps[i].id >> 56 == 0x04 && same_folder(apps[i].id, id)) return folder;
+    return hosts_edition_seen(id) ? folder : 0;
+}
+
+// The 04 program kept in a record's host.ini (program=), 0 when there is none of its folder.
+static uint64_t kept_program(uint64_t record) {
+    char p[96], v[24] = "", hex[17];
+    uint64_t kept = 0;
+    hosts_hex(record, hex);
+    snprintf(p, sizeof(p), "%s/%s/host.ini", HOSTS_DIR, hex);
+    char *ini = read_text(VFS_SD, p, 4096);
+    if (!ini || !ini_get(ini, "program", v, sizeof(v)) || !parse_id(v, &kept) || kept >> 56 != 0x04 ||
+        !same_folder(kept, record))
+        kept = 0;
+    free(ini);
+    return kept;
+}
+
+static const char *content_kind(uint8_t type) {
+    switch (type) {
+    case 0x80: return "game";
+    case 0x81: return "update";
+    case 0x82: return "add-on";
+    case 0x83: return "delta";
+    case 0x84: return "data patch";
+    default: return "other";
+    }
+}
+
+// What the console says of a Switch 1 host's title, once a run each, for the log (which kind of host it is
+// depends on it): the records of its folder in the console's list, its record's contents and the program SeedSwap
+// runs as. A 04 one among them, or a program kept in host.ini, makes it a Switch 2 Edition (edition_seen).
+static void host_report(const Host *h, const AppEntry *apps, int napps) {
+    static uint64_t said[HOSTS_MAX * 2];
+    static int said_count;
+    if (h->id >> 56 != 0x01 || h->id == SEEDSOW_TITLE) return;
+    for (int i = 0; i < said_count; i++)
+        if (said[i] == h->id) return;
+    if (said_count < (int)(sizeof(said) / sizeof(*said))) said[said_count++] = h->id;
+    char recs[160] = "", parts[300] = "";
+    for (int i = 0; i < napps; i++)
+        if (same_folder(apps[i].id, h->id) && strlen(recs) + 40 < sizeof(recs))
+            snprintf(recs + strlen(recs), sizeof(recs) - strlen(recs), " %016llx (platform %d)",
+                     (unsigned long long)apps[i].id, apps[i].platform);
+    TitleContent c[64];
+    int nc = plat_title_contents(h->id, c, 64), shown = 0;
+    bool s2 = false;
+    for (int i = 0; i < nc; i++) {
+        bool ours = c[i].id >> 56 == 0x04 && same_folder(c[i].id, h->id);
+        s2 |= ours;
+        // all but add-ons, and the first add-ons (an Edition's upgrade pack is one)
+        if (!ours && c[i].type == 0x82 && shown >= 4) continue;
+        if (strlen(parts) + 48 >= sizeof(parts)) continue;
+        shown += c[i].type == 0x82;
+        snprintf(parts + strlen(parts), sizeof(parts) - strlen(parts), " %s %016llx v%u", content_kind(c[i].type),
+                 (unsigned long long)c[i].id, (unsigned)c[i].version);
+    }
+    uint64_t kept = kept_program(h->id), own = plat_own_program();
+    if (s2 || kept) edition_seen(h->id);
+    char more[32] = "";
+    if (nc > 0 && shown < nc && nc > 8) snprintf(more, sizeof(more), " (of %d)", nc);
+    app_log("host %s: the console lists%s; contents:%s%s%s; SeedSwap runs as %016llx%s%s", h->hex,
+            recs[0] ? recs : " no record of its folder", nc < 0 ? " not readable" : nc ? parts : " none", more,
+            s2 ? " (a Switch 2 one among them)" : "", (unsigned long long)own,
+            own >> 56 == 0x04 && same_folder(own, h->id) ? " (its Switch 2 program)" : "",
+            kept ? "; host.ini keeps its Switch 2 program" : "");
 }
 
 bool hosts_ini_set(uint64_t id, const char *key, const char *value) {
@@ -255,14 +340,9 @@ bool hosts_ini_set(uint64_t id, const char *key, const char *value) {
 }
 
 uint64_t hosts_edition_program(uint64_t record) {
-    char p[96], v[24] = "", hex[17];
-    uint64_t kept = 0, own = plat_own_program();
+    char hex[17];
+    uint64_t kept = kept_program(record), own = plat_own_program();
     hosts_hex(record, hex);
-    snprintf(p, sizeof(p), "%s/%s/host.ini", HOSTS_DIR, hex);
-    char *ini = read_text(VFS_SD, p, 4096);
-    if (ini && ini_get(ini, "program", v, sizeof(v)) && parse_id(v, &kept) && (kept >> 56 != 0x04 || !same_folder(kept, record)))
-        kept = 0;
-    free(ini);
     if (own >> 56 != 0x04 || !same_folder(own, record)) return kept;
     if (own != kept) {
         char ownhex[17];
@@ -389,6 +469,7 @@ void hosts_load(HostSet *s) {
         if (hosts_find(s, own[i]) < 0) host_init(&s->list[s->count++], own[i]);
     int napps = 0;
     const AppEntry *apps = hosts_console_apps(&napps);
+    for (int i = 0; i < s->count; i++) host_report(&s->list[i], apps, napps);
     for (int i = 0; i < s->count; i++) host_edition(s, &s->list[i], apps, napps);
     // A kaiHEN folder holding a game SeedSwap put there (its two files and romfs.replace or the NPDM mark) is a
     // host's even when no list names it any more, as on a card set up again without the old loader's hosts.ini.

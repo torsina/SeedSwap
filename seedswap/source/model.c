@@ -1046,7 +1046,7 @@ static bool edition_in(const AppEntry *apps, int n, uint64_t id) {
     unsigned other = ns == 0x01 ? 0x04 : 0x01;
     for (int i = 0; i < n; i++)
         if (apps[i].id >> 56 == other && !((apps[i].id ^ id) & 0x00fffffffffff000ull)) return true;
-    return false;
+    return hosts_edition_seen(id);   // a 01 one known otherwise (hosts.c)
 }
 
 bool lib_is_edition(uint64_t id) {

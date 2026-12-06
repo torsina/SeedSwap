@@ -14,7 +14,8 @@
 //  * The system patches a Switch 1 program by the ID it runs as (cmptldr), so a host that has
 //    patches of its own would have them put into the hosted game; hosts_patch_check runs the patcher
 //    with the host's ID on the game's code and refuses the pair when it would change anything.
-//  * A Switch 2 Edition (a 01 game with its 04 program installed beside it) starts that 04 program, as
+//  * A Switch 2 Edition (a 01 game with its 04 program installed beside it: a 04 record of its folder in the
+//    console's list, a 04 content list in its record, or SeedSwap running as that program) starts it, as
 //    nx2-flow's run_id has it: kaiHEN reads the 04 folder, Loader checks the 04 NPDM and the game runs as a
 //    Switch 2 program, so the host takes Switch 2 games. It stays listed, named and saved by its 01 record,
 //    the title HOME starts and its saves belong to. Host.run is the program that starts; Host.id the record.
@@ -73,6 +74,9 @@ const AppEntry *hosts_console_apps(int *n);
 // A Switch 2 Edition's 01 record `id` (a 04 record of its folder in apps beside it): its folder's 04<id>000,
 // else 0.
 uint64_t hosts_edition_folder(uint64_t id, const AppEntry *apps, int n);
+// A 01 record known as a Switch 2 Edition without a 04 record in the console's list: SeedSwap runs as its 04
+// program, or a host's contents or host.ini said so (hosts_load).
+bool hosts_edition_seen(uint64_t id);
 // The exact 04 program Switch 2 Edition `record` starts as, seen by the console: SeedSwap's own process when it
 // was started over that Edition (then kept as program= in SD:/seedswap/hosts/<record>/host.ini), else the one
 // kept. 0 when SeedSwap has never been started over it.

@@ -1730,6 +1730,16 @@ static void draw_header(void) {
     gfx_fill((Rect){EDGE_X, HEAD_Y, EDGE_W, 1}, C_RULE);
 }
 
+// Which games the host runs, beside "Host": the kind of the program the console starts for it (switch_blocker),
+// so a test can see whether a Switch 2 Edition was taken for one.
+static const char *host_kind(const Host *h, Color *c) {
+    *c = C_WARN;
+    if (h->stray || (h->run >> 56 == 0x01 && h->id != SEEDSOW_TITLE && lib_is_edition(h->id))) return "runs no game";
+    if (h->run_unknown) return "S2, not set up";
+    *c = C_DIM;
+    return h->run >> 56 == 0x04 ? "S2 games" : "S1 games";
+}
+
 // The pages down the left, the open one on a tinted pill with a seed dot; under them the host and anything
 // that needs doing.
 static void draw_sidebar(const char *status, Color sc) {
@@ -1747,6 +1757,14 @@ static void draw_sidebar(const char *status, Color sc) {
     gfx_fill((Rect){SIDE_X, y, SIDE_W, 1}, C_LINE);
     y += 18;
     gfx_text(FONT_SMALL, SIDE_X + 20, y, C_DIM, "Host");
+    if (L->host_chosen) {
+        Color kc;
+        const char *kind = host_kind(lib_host(L), &kc);
+        char tag[48];
+        snprintf(tag, sizeof(tag), "\xe2\x80\xa2  %s", kind);
+        int kx = SIDE_X + 20 + gfx_text_width(FONT_SMALL, "Host  ");
+        gfx_text_ellipsis(FONT_SMALL, kx, y, SIDE_X + SIDE_W - kx, kc, tag);
+    }
     y += gfx_line_height(FONT_SMALL);
     y += gfx_text_wrap(FONT_BODY, SIDE_X + 20, y, SIDE_W - 22, 2, L->host_chosen ? C_TEXT : C_WARN,
 
