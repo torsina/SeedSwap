@@ -166,6 +166,10 @@ static void host_follow(const Host *h) {
     }
 }
 
+static unsigned npdm_word(const uint8_t *d, int at) {
+    return (unsigned)d[at] | (unsigned)d[at + 1] << 8 | (unsigned)d[at + 2] << 16 | (unsigned)d[at + 3] << 24;
+}
+
 // What kaiHEN needs beside a game's files in a host's folder: romfs.replace, so the game's image is the whole
 // RomFS, and exefs/main.npdm, the host's NPDM with the game's process fields. Without the host's NPDM the
 // game runs with the host's own fields. A kaiHEN before level 3 reads neither file.
@@ -176,10 +180,23 @@ static void host_dress(const Host *h) {
     if (!klfs_set_replace(h->dir, true)) app_log("ERROR host %s: romfs.replace could not be made", h->hex);
     snprintf(exefs, sizeof(exefs), "%s/exefs.nsp", h->dir);
     // (a stray Switch 2 Edition folder never runs, and the NPDM known for it is its 0x04 program's: none there)
+    err[0] = 0;
     bool have = !h->stray && h->npdm && hosts_npdm(h, &host, &hn, err, sizeof(err)) && exefs_read_npdm(exefs, &game, &gn) &&
                 npdm_for_game(host, hn, game, gn, false, &made);
     if (!klfs_set_npdm(h->dir, have ? made : NULL, have ? hn : 0))
         app_log("ERROR host %s: exefs/main.npdm could not be %s", h->hex, have ? "written" : "removed");
+    // what the game's process gets, for a game that closes as it starts: the header words the game's and the host's
+    // NPDM are merged from (system resource 0x14, main thread stack 0x1C, memory for graphics 0x10, flags 0x0C)
+    if (have)
+        app_log("host %s: exefs/main.npdm made from %s's NPDM: system resource %u KB (host %u, game %u), stack %u KB "
+                "(%u, %u), memory for graphics %u MB (%u, %u), flags %02x (%02x, %02x)",
+                h->hex, h->run_hex, npdm_word(made, 0x14) >> 10, npdm_word(host, 0x14) >> 10, npdm_word(game, 0x14) >> 10,
+                npdm_word(made, 0x1C) >> 10, npdm_word(host, 0x1C) >> 10, npdm_word(game, 0x1C) >> 10,
+                npdm_word(made, 0x10) >> 20, npdm_word(host, 0x10) >> 20, npdm_word(game, 0x10) >> 20, made[0x0C],
+                host[0x0C], game[0x0C]);
+    else if (!h->stray)
+        app_log("host %s: no exefs/main.npdm, the game starts with %s's own: %s", h->hex, h->run_hex,
+                !h->npdm ? "its NPDM isn't known yet" : err[0] ? err : "the game's NPDM couldn't be read or merged");
     free(host);
     free(game);
     free(made);

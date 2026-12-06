@@ -106,7 +106,8 @@ bool npdm_host_ok(const uint8_t *npdm, size_t n, uint64_t id, const uint8_t *inf
 bool npdm_acid_covers(const uint8_t *npdm, size_t n, uint64_t id);
 // The host's NPDM with the game's process fields (META 0x0C-0x20) from `game`. *out: malloc'd, hn bytes.
 // A Switch 2 game run in place of the host (game_aci false), as nx2-flow does: the larger system resource size and
-// main thread stack of the two, and the host's flags, priority, core and memory for graphics (0x10). On HOME
+// main thread stack of the two, the larger memory for graphics (0x10) when the host has a limit of its own, and the
+// host's flags, priority and core. On HOME
 // (game_aci true) it runs as itself and gets all of its own: Ocarina of Time closes at start when its heap
 // isn't the size it expects (nx2-flow issue 62).
 bool npdm_for_game(const uint8_t *host, size_t hn, const uint8_t *game, size_t gn, bool game_aci, uint8_t **out);

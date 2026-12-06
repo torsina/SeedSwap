@@ -168,6 +168,9 @@ bool npdm_for_game(const uint8_t *host, size_t hn, const uint8_t *game, size_t g
     // a game with less system resource than the title it runs as is set up for closes at start (nx2-flow)
     for (int at = 0x14; s2 && !game_aci && at <= 0x1C; at += 8)
         if (rd32(host + at) > rd32(d + at)) memcpy(d + at, host + at, 4);
+    // memory for graphics: the game's when the host has a limit of its own and the game's is larger, as nx2-flow's
+    // npdm_made does (a host with none gets the console's own amount, which a number written here could lower)
+    if (s2 && !game_aci && rd32(host + 0x10) && rd32(game + 0x10) > rd32(host + 0x10)) memcpy(d + 0x10, game + 0x10, 4);
     if (s2 && game_aci) memcpy(d + 0x10, game + 0x10, 4);
     *out = d;
     return true;
