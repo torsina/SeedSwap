@@ -17,20 +17,16 @@
 #define STBI_WRITE_NO_STDIO
 #include "vendor/stb_image_write.h"
 
-#define PAGE_MAX (4u * 1024 * 1024)   // a store page is about 1 MB
+#define PAGE_MAX (4u * 1024 * 1024)
 #define ICON_MAX (2u * 1024 * 1024)
-// the US store's search, as nintendo.com's own pages ask it: an Algolia index, with the search-only key those pages
-// carry (not a Nintendo address, so the console's DNS looks it up; titleinfo_host_policy)
 #define STORE_SEARCH "https://u3b6gr4ua3-dsn.algolia.net/1/indexes/store_game_en_us"
 #define STORE_SEARCH_APP "U3B6GR4UA3"
 #define STORE_SEARCH_KEY "a29c6927638bfd8cee23993e51e721c9"
 #define STORE_SEARCH_HITS 10
-#define SEARCH_MAX (512u * 1024)   // ten hits with four fields each are a few KB
+#define SEARCH_MAX (512u * 1024)
 
 static bool store_image(const char *image, uint8_t **jpeg, size_t *jn, HttpsProgressFn progress, void *user, char *err,
                         size_t errn);
-
-// ---- the name
 
 static bool hex_at(const char *p, uint64_t *v) {
     uint64_t x = 0;
@@ -45,7 +41,6 @@ static bool hex_at(const char *p, uint64_t *v) {
     return true;
 }
 
-// a wiki cell made plain: [[a|b]] and [[b]] become b, '' and ''' go, a few HTML entities, no trademark signs
 static void plain_text(const char *s, size_t len, char *out, size_t outn) {
     size_t o = 0;
     for (size_t i = 0; i < len && o + 4 < outn;) {
@@ -78,7 +73,6 @@ static void plain_text(const char *s, size_t len, char *out, size_t outn) {
         if (!hit) out[o++] = s[i++];
     }
     out[o] = 0;
-    // trim, and collapse runs of spaces
     char *w = out;
     bool space = true;
     for (char *r = out; *r; r++) {
@@ -117,11 +111,6 @@ bool titleinfo_parse_switchbrew(const char *wikitext, uint64_t id, char *out, si
     return false;
 }
 
-// ---- the icon
-
-// A store image's URL (on assets.nintendo.com) asking Nintendo's image service for a 384 x 384 JPEG: the
-// transformations follow /image/upload/ or /image/fetch/, and that JPEG takes the place of q_auto/f_auto (which
-// picks a format for the browser).
 static bool store_image_url(const char *url, char *out, size_t outn) {
     if (strncmp(url, "https://assets.nintendo.com/image/", 34)) return false;
     const char *tr = strstr(url, "/q_auto/f_auto/");
@@ -132,7 +121,6 @@ static bool store_image_url(const char *url, char *out, size_t outn) {
 }
 
 bool titleinfo_parse_store_icon(const char *html, char *out, size_t outn) {
-    // the page's own product: its square image has a URL; the other products on the page give a publicId
     static const char key[] = "productImage({\\\"shape\\\":\\\"square\\\"})\":{\"__typename\":\"CloudinaryAsset\",\"url\":\"";
     const char *p = strstr(html, key);
     if (!p) return false;
@@ -159,12 +147,7 @@ bool titleinfo_parse_store_publisher(const char *html, char *out, size_t outn) {
     return true;
 }
 
-// ---- the icon, by name
-
-// A title as titles are compared: lower-case letters and digits, words parted by one space, Latin-1 letters
-// without their accents ("Pokémon™ Legends: Z-A" and "pokemon legends z a" are the same).
 static void title_key(const char *s, char *out, size_t outn) {
-    // U+00C0 to U+00FF: the letter each is written with ('-': none)
     static const char latin1[] = "aaaaaaaceeeeiiiidnooooo-ouuuuyts" "aaaaaaaceeeeiiiidnooooo-ouuuuyty";
     size_t o = 0;
     bool gap = false;
@@ -173,7 +156,7 @@ static void title_key(const char *s, char *out, size_t outn) {
         if (*p < 0x80) c = isalnum(*p) ? (char)tolower(*p) : 0;
         else if (*p == 0xc3 && p[1] >= 0x80 && p[1] <= 0xbf) c = latin1[*++p - 0x80];
         else
-            while ((p[1] & 0xc0) == 0x80) p++;   // any other character parts words
+            while ((p[1] & 0xc0) == 0x80) p++;
         if (!c || c == '-') {
             gap = o > 0;
             continue;
@@ -206,9 +189,7 @@ bool titleinfo_parse_store_search(const char *json, const char *name, bool switc
             json_object *h = json_object_array_get_idx(hits, i);
             const char *img = json_text(h, "productImageSquare"), *t = json_text(h, "title");
             const char *platform = json_text(h, "platformCode");
-            if (!img || !t || !store_image_url(img, u, sizeof(u))) continue;   // bundles have no square image
-            // the search's order, except that a product for the game's own console comes first, then one
-            // with the very name
+            if (!img || !t || !store_image_url(img, u, sizeof(u))) continue;
             title_key(t, key, sizeof(key));
             int score = (platform && !strcmp(platform, switch2 ? "NINTENDO_SWITCH_2" : "NINTENDO_SWITCH") ? 2 : 0) +
                         (want[0] && !strcmp(key, want) ? 1 : 0);
@@ -225,7 +206,6 @@ bool titleinfo_parse_store_search(const char *json, const char *name, bool switc
     return best >= 0;
 }
 
-// The US store spells NACP icon language names with spaces ("Latin American Spanish").
 static uint32_t store_language_mask(json_object *list) {
     if (!json_object_is_type(list, json_type_array)) return 0;
     uint32_t mask = 0;
@@ -243,7 +223,7 @@ static uint32_t store_language_mask(json_object *list) {
         name[used] = 0;
         int lang = 0;
         while (lang < NACP_LANGUAGE_COUNT && strcasecmp(name, pkg_nacp_languages[lang].icon)) lang++;
-        if (lang == NACP_LANGUAGE_COUNT) return 0;   // a partial list could exclude a supported locale
+        if (lang == NACP_LANGUAGE_COUNT) return 0;
         mask |= 1u << lang;
     }
     return mask;
@@ -268,7 +248,6 @@ uint32_t titleinfo_parse_store_languages(const char *html, uint64_t id) {
     json_object *state = NULL;
     if (page && json_pointer_get(page, "/props/pageProps/initialApolloState", &state) == 0 &&
         json_object_is_type(state, json_type_object)) {
-        // the page also lists related products
         json_object_object_foreach(state, key, product) {
             if (strncmp(key, "Product:", 8) || !json_object_is_type(product, json_type_object)) continue;
             json_object *app = json_object_object_get(product, "applicationId");
@@ -288,10 +267,7 @@ uint32_t titleinfo_parse_store_languages(const char *html, uint64_t id) {
     return mask;
 }
 
-// ---- which addresses may be asked for
-
 static bool nintendo_host(const char *host) {
-    // any name with "nintendo" in it (nintendo.com, nintendo.net, nintendo.co.jp, nintendo-europe.com, ...)
     for (const char *p = host; *p; p++)
         if (!strncasecmp(p, "nintendo", 8)) return true;
     return false;
@@ -299,13 +275,11 @@ static bool nintendo_host(const char *host) {
 
 int titleinfo_host_policy(const char *host, const char *path) {
     if (!nintendo_host(host)) return TITLEINFO_HOST_OTHER;
-    // the store page: ec.nintendo.com/apps/<title ID>/US, then www.nintendo.com's redirects to the product page
     if (!strcasecmp(host, "ec.nintendo.com") && !strncmp(path, "/apps/", 6)) return TITLEINFO_HOST_STORE;
     if (!strcasecmp(host, "www.nintendo.com") &&
         (!strncmp(path, "/pos-redirect/", 14) || !strncmp(path, "/us/pos-redirect/", 17) ||
          !strncmp(path, "/us/store/products/", 19)))
         return TITLEINFO_HOST_STORE;
-    // its image
     if (!strcasecmp(host, "assets.nintendo.com") &&
         (!strncmp(path, "/image/upload/", 14) || !strncmp(path, "/image/fetch/", 13)))
         return TITLEINFO_HOST_STORE;
@@ -336,7 +310,6 @@ static void buf_put(void *ctx, void *data, int size) {
     b->n += (size_t)size;
 }
 
-// Lanczos-3, stretched by the downscale factor so the source is low-passed instead of aliased.
 static double icon_lanczos3(double x) {
     if (x < 0.0) x = -x;
     if (x < 1e-9) return 1.0;
@@ -408,7 +381,6 @@ bool titleinfo_icon_from_image(const uint8_t *data, size_t n, uint8_t **jpeg, si
         stbi_image_free(px);
         return false;
     }
-    // the middle square, Lanczos-3 down (or up) to 384 x 384
     int side = w < h ? w : h, x0 = (w - side) / 2, y0 = (h - side) / 2;
     const int S = TITLEINFO_ICON_SIZE;
     unsigned char *out = malloc((size_t)S * S * 3);
@@ -423,7 +395,6 @@ bool titleinfo_icon_from_image(const uint8_t *data, size_t n, uint8_t **jpeg, si
         stbi_image_free(px);
         return false;
     }
-    // horizontal: the cropped source rows to S-wide rows
     for (int y = 0; y < side; y++) {
         const unsigned char *row = px + ((size_t)(y0 + y) * (size_t)w + (size_t)x0) * 3;
         unsigned char *dst = tmp + (size_t)y * (size_t)S * 3;
@@ -441,7 +412,6 @@ bool titleinfo_icon_from_image(const uint8_t *data, size_t n, uint8_t **jpeg, si
             dst[x * 3 + 2] = icon_u8(b);
         }
     }
-    // vertical: the S-wide rows to the S x S icon
     for (int y = 0; y < S; y++) {
         for (int x = 0; x < S; x++) {
             double r = 0.0, g = 0.0, b = 0.0;
@@ -463,7 +433,7 @@ bool titleinfo_icon_from_image(const uint8_t *data, size_t n, uint8_t **jpeg, si
     free(tmp);
     stbi_image_free(px);
     Buf b = {0};
-    int ok = stbi_write_jpg_to_func(buf_put, &b, S, S, 3, out, 90);   // baseline JPEG
+    int ok = stbi_write_jpg_to_func(buf_put, &b, S, S, 3, out, 90);
     free(out);
     if (!ok || b.fail || !b.n) {
         free(b.p);
@@ -495,7 +465,6 @@ bool titleinfo_icon_fit(uint8_t **jpeg, size_t *jn, size_t max) {
     return false;
 }
 
-// A baseline JPEG (SOF0) of size x size, colour or grey.
 bool titleinfo_baseline_jpeg(const uint8_t *d, size_t n, int size) {
     if (n < 4 || d[0] != 0xff || d[1] != 0xd8) return false;
     for (size_t i = 2; i + 9 < n;) {
@@ -515,8 +484,6 @@ bool titleinfo_baseline_jpeg(const uint8_t *d, size_t n, int size) {
     }
     return false;
 }
-
-// ---- downloads
 
 static void page_url(uint64_t id, char *out, size_t n) {
     snprintf(out, n, "https://switchbrew.org/w/index.php?title=%s&action=raw",
@@ -550,7 +517,6 @@ bool titleinfo_fetch_icon(uint64_t id, uint8_t **jpeg, size_t *jn, char *publish
     if (publisher && publisher_n) publisher[0] = 0;
     if (languages) *languages = 0;
     char url[1100], image[1100];
-    // the store page
     snprintf(url, sizeof(url), "https://ec.nintendo.com/apps/%016llx/US", (unsigned long long)(id & ~0xfffull));
     uint8_t *page = NULL;
     size_t n = 0;
@@ -613,8 +579,6 @@ bool titleinfo_search_icon(const char *name, bool switch2, uint8_t **jpeg, size_
     return store_image(image, jpeg, jn, progress, user, err, errn);
 }
 
-// The store's image at url, at 384 x 384: kept as it comes when it is a 384 x 384 baseline JPEG, otherwise
-// Lanczos-3 down to 384 x 384 (so it is not compressed twice when the size is already right).
 static bool store_image(const char *image, uint8_t **jpeg, size_t *jn, HttpsProgressFn progress, void *user, char *err,
                         size_t errn) {
     uint8_t *img = NULL;
