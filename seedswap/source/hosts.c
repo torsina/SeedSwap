@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Host titles: see hosts.h and DESIGN.md "Hosts".
 #include "hosts.h"
 
 #include <stdio.h>
@@ -14,7 +13,6 @@
 #include "dumpcheck.h"
 #include "stage.h"
 
-// Nintendo's public keys for ACID signatures (the same table as Sphaira's nca.cpp).
 static const uint8_t ACID_MODULI[2][256] = {
     {
      0xdd, 0xc8, 0xdd, 0xf2, 0x4e, 0x6d, 0xf0, 0xca, 0x9e, 0xc7, 0x5d, 0xc7, 0x7b, 0xad, 0xfe, 0x7d,
@@ -66,15 +64,9 @@ static bool say(char *err, size_t errn, const char *text) {
 
 void hosts_hex(uint64_t id, char out[17]) { snprintf(out, 17, "%016llx", (unsigned long long)id); }
 
-// ---- NPDM
-
 typedef struct {
     const uint8_t *aci, *acid;
     uint32_t aci_size, acid_size;
-    // Where the ACID's own header starts, which also says how big its key is: the signature fills
-    // acid[0 .. key) and the key it carries acid[key .. hdr), so hdr = 2 * key.
-    //   0x200, a 256-byte key (RSA-2048): a Switch 1 (0x01) NPDM.
-    //   0x300, a 384-byte key (RSA-3072): a Switch 2 (0x04) NPDM.
     uint32_t hdr, key;
 } NpdmView;
 
@@ -108,8 +100,6 @@ uint64_t npdm_program(const uint8_t *npdm, size_t n) {
 
 bool npdm_acid_signed(const uint8_t *npdm, size_t n) {
     NpdmView v;
-    // Only the two retail RSA-2048 ACID keys are known here, so a Switch 2 NPDM's RSA-3072 ACID
-    // signature cannot be checked at all; npdm_host_ok asks for its code data instead.
     if (!npdm_view(npdm, n, &v) || v.key != 0x100) return false;
     uint32_t gen = rd32(npdm + 4), signed_size = rd32(v.acid + v.hdr + 4);
     if (gen >= 2 || signed_size < 0x100 || signed_size > v.acid_size - 0x100) return false;
@@ -119,14 +109,18 @@ bool npdm_acid_signed(const uint8_t *npdm, size_t n) {
 bool npdm_code_info_ok(const uint8_t *npdm, size_t n, const uint8_t *info, size_t in) {
     NpdmView v;
     if (!npdm_view(npdm, n, &v) || !info || in < 0x1a1 || info[0x1a0] != 1) return false;
-    // The signature fills info[0 .. key): 0x100 bytes with 0x80 spare before the hash on Switch 1,
-    // 0x180 bytes running right up to it on Switch 2 [inferred -- no 0x04 block captured yet].
     if (v.key == 0x100) return rsa2048_pss_sha256_verify_digest(v.acid + v.key, info, info + 0x180);
     return rsa3072_pss_sha256_verify_digest(v.acid + v.key, info, info + 0x180);
 }
 
-// Whether the ACID's signed program range (pmin/pmax) allows `id`. Loader checks this when a game
-// starts, so a donor whose range does not hold the game cannot sign the launch even if it installs.
+bool npdm_signs_header(const uint8_t *npdm, size_t n, const uint8_t *header) {
+    NpdmView v;
+    uint8_t digest[32];
+    if (!npdm_view(npdm, n, &v) || v.key != 0x100) return false;
+    fsha256(header + 0x200, 0x200, digest);
+    return rsa2048_pss_sha256_verify_digest(v.acid + v.key, header + 0x100, digest);
+}
+
 bool npdm_acid_covers(const uint8_t *npdm, size_t n, uint64_t id) {
     NpdmView v;
     if (!npdm_view(npdm, n, &v) || !id) return false;
@@ -144,10 +138,6 @@ bool npdm_host_ok(const uint8_t *npdm, size_t n, uint64_t id, const uint8_t *inf
     if (v.key == 0x100) {
         if (!npdm_acid_signed(npdm, n)) return say(why, whyn, "its ACID signature does not check out");
     } else if (!info) {
-        // Nintendo's RSA-3072 ACID key is not known here, so a Switch 2 host's own signature cannot
-        // be checked. Its code data stands in: only the holder of the key the ACID carries could have
-        // signed that, so the pair proves the NPDM and the code data belong together. The console's
-        // own Loader still checks the ACID itself when the game starts.
         return say(why, whyn, "a Switch 2 host needs its code data as well");
     }
     if (id < rd64(v.acid + v.hdr + 0x10) || id > rd64(v.acid + v.hdr + 0x18))
@@ -165,18 +155,17 @@ bool npdm_for_game(const uint8_t *host, size_t hn, const uint8_t *game, size_t g
     for (int i = 0; i < 4; i++)
         if (!s2 || game_aci || META_FIELDS[i][0] >= 0x14)
             memcpy(d + META_FIELDS[i][0], game + META_FIELDS[i][0], META_FIELDS[i][1] - META_FIELDS[i][0]);
-    // a game with less system resource than the title it runs as is set up for closes at start (nx2-flow)
     for (int at = 0x14; s2 && !game_aci && at <= 0x1C; at += 8)
         if (rd32(host + at) > rd32(d + at)) memcpy(d + at, host + at, 4);
-    // memory for graphics: the game's when the host has a limit of its own and the game's is larger, as nx2-flow's
-    // npdm_made does (a host with none gets the console's own amount, which a number written here could lower)
-    if (s2 && !game_aci && rd32(host + 0x10) && rd32(game + 0x10) > rd32(host + 0x10)) memcpy(d + 0x10, game + 0x10, 4);
     if (s2 && game_aci) memcpy(d + 0x10, game + 0x10, 4);
+    if (s2 && !game_aci) {
+        uint32_t gfx = rd32(game + 0x10);
+        if (gfx > rd32(d + 0x10) && NPDM_GFX_RAISABLE(gfx)) memcpy(d + 0x10, game + 0x10, 4);
+        d[0x0c] |= game[0x0c] & (0x40 | (rd32(d + 0x14) ? 0x30 : 0));
+    }
     *out = d;
     return true;
 }
-
-// ---- files
 
 static bool write_file(const char *path, const void *data, size_t n) {
     bool dir = false;
@@ -197,8 +186,6 @@ static bool exists(const char *path) {
     bool dir = false;
     return vfs_stat(VFS_SD, path, &dir, NULL) == 0 && !dir;
 }
-
-// ---- the host list
 
 static void host_set_run(Host *h, uint64_t run) {
     h->run = run;
@@ -233,12 +220,8 @@ static bool parse_id(const char *s, uint64_t *id) {
     return *id != 0;
 }
 
-// The same title's folder: all but the first byte (01, 04) and the last three digits (the program).
 static bool same_folder(uint64_t a, uint64_t b) { return !((a ^ b) & 0x00fffffffffff000ull); }
 
-// Switch 2 Editions found other than by a 04 record of their own in the console's list (one wasn't there for
-// Pokémon Legends: Z-A, 2026-12-06): their 01 records' contents hold a 04 one, or host.ini kept their program
-// (host_report). SeedSwap's own process running as the 04 program says so too (hosts_edition_seen).
 static uint64_t g_seen[HOSTS_MAX * 2];
 static int g_seen_count;
 
@@ -251,7 +234,7 @@ static void edition_seen(uint64_t record) {
 bool hosts_edition_seen(uint64_t id) {
     if (id >> 56 != 0x01) return false;
     uint64_t own = plat_own_program();
-    if (own >> 56 == 0x04 && same_folder(own, id)) return true;   // nx2-flow's read_host: started over the Edition
+    if (own >> 56 == 0x04 && same_folder(own, id)) return true;
     for (int i = 0; i < g_seen_count; i++)
         if (same_folder(g_seen[i], id)) return true;
     return false;
@@ -265,7 +248,6 @@ uint64_t hosts_edition_folder(uint64_t id, const AppEntry *apps, int n) {
     return hosts_edition_seen(id) ? folder : 0;
 }
 
-// The 04 program kept in a record's host.ini (program=), 0 when there is none of its folder.
 static uint64_t kept_program(uint64_t record) {
     char p[96], v[24] = "", hex[17];
     uint64_t kept = 0;
@@ -290,9 +272,6 @@ static const char *content_kind(uint8_t type) {
     }
 }
 
-// What the console says of a Switch 1 host's title, once a run each, for the log (which kind of host it is
-// depends on it): the records of its folder in the console's list, its record's contents and the program SeedSwap
-// runs as. A 04 one among them, or a program kept in host.ini, makes it a Switch 2 Edition (edition_seen).
 static void host_report(const Host *h, const AppEntry *apps, int napps) {
     static uint64_t said[HOSTS_MAX * 2];
     static int said_count;
@@ -311,7 +290,6 @@ static void host_report(const Host *h, const AppEntry *apps, int napps) {
     for (int i = 0; i < nc; i++) {
         bool ours = c[i].id >> 56 == 0x04 && same_folder(c[i].id, h->id);
         s2 |= ours;
-        // all but add-ons, and the first add-ons (an Edition's upgrade pack is one)
         if (!ours && c[i].type == 0x82 && shown >= 4) continue;
         if (strlen(parts) + 48 >= sizeof(parts)) continue;
         shown += c[i].type == 0x82;
@@ -357,7 +335,6 @@ uint64_t hosts_edition_program(uint64_t record) {
     return own;
 }
 
-// A game SeedSwap put into a kaiHEN folder: its two files, with romfs.replace or the NPDM mark beside them.
 static bool seedswap_game_in(const char *dir) {
     char p[128];
     bool marked, files, d = false;
@@ -372,22 +349,17 @@ static bool seedswap_game_in(const char *dir) {
     return marked && files;
 }
 
-// A listed host's folder: the one kaiHEN reads for it, or the one its record names.
 static bool folder_hosted(const HostSet *s, uint64_t folder) {
     for (int i = 0; i < s->count; i++)
         if (!((s->list[i].id ^ folder) & ~0xfffull) || !((s->list[i].run ^ folder) & ~0xfffull)) return true;
     return false;
 }
 
-// A Switch 2 Edition's record runs as its 04 program (hosts.h). A game an older SeedSwap put into its 01 folder,
-// which kaiHEN never reads for it (issue 23), keeps that folder as the host's until it is switched out: the game
-// files are found where they are, and switching it back to itself puts them home.
 static void host_edition(const HostSet *s, Host *h, const AppEntry *apps, int napps) {
-    static uint64_t said[HOSTS_MAX];   // once a run for each host: the library is loaded often
+    static uint64_t said[HOSTS_MAX];
     static int said_count;
     uint64_t folder = hosts_edition_folder(h->id, apps, napps);
     if (!folder) return;
-    // its 04 record listed as a host of its own (SeedSwap before 1.5.0 offered it): that host has the folder
     for (int i = 0; i < s->count; i++)
         if (s->list[i].id >> 56 == 0x04 && same_folder(s->list[i].id, folder)) return;
     uint64_t run = hosts_edition_program(h->id);
@@ -418,10 +390,8 @@ int hosts_find(const HostSet *s, uint64_t id) {
 }
 
 static bool seedsow_npdm(uint8_t **out, size_t *n);
-static int g_patches = -1;   // kaiHEN's own signature patches, asked when the hosts are loaded
+static int g_patches = -1;
 
-// host.ini's name, else Seedsow's own, else the console's (then kept in host.ini), else the ID. An ID kept as the
-// name (1.3.0 did that for a host added while the console gave no name) counts as no name.
 static void host_name(Host *h, const AppEntry *apps, int napps) {
     char p[96];
     snprintf(p, sizeof(p), "%s/%s/host.ini", HOSTS_DIR, h->hex);
@@ -446,9 +416,7 @@ void hosts_load(HostSet *s) {
     s->klfs_on = level >= 1;
     s->klfs_s1 = level >= 2;
     klfs_set_level(level);
-    // only kaiHEN's own patches (the HEN of ouncebrew/kaihen#34) write a host's signature data file
     g_patches = level >= 3 && plat_signature_source() == SIGSRC_HEN ? plat_signature_patches() : -1;
-    // the hosts an older SeedSwap set up in its loader's install image stay hosts
     char *ini = read_text(VFS_SD, LEGACY_HOSTS_INI, 16384);
     for (const char *p = ini; p && *p;) {
         const char *eol = strchr(p, '\n');
@@ -474,9 +442,6 @@ void hosts_load(HostSet *s) {
     const AppEntry *apps = hosts_console_apps(&napps);
     for (int i = 0; i < s->count; i++) host_report(&s->list[i], apps, napps);
     for (int i = 0; i < s->count; i++) host_edition(s, &s->list[i], apps, napps);
-    // A kaiHEN folder holding a game SeedSwap put there (its two files and romfs.replace or the NPDM mark) is a
-    // host's even when no list names it any more, as on a card set up again without the old loader's hosts.ini.
-    // A Switch 2 Edition's 04 folder is its 01 record's.
     VfsEntry *ents = NULL;
     int ne = 0;
     if (vfs_list(VFS_SD, KLFS_CONTENTS, &ents, &ne) != 0) ne = 0;
@@ -485,7 +450,7 @@ void hosts_load(HostSet *s) {
         char dir[64];
         if (!ents[i].is_dir || !parse_id(ents[i].name, &id) || !klfs_covers(id) || folder_hosted(s, id)) continue;
         klfs_dir(id, dir, sizeof(dir));
-        if (strcasecmp(dir + sizeof(KLFS_CONTENTS), ents[i].name)) continue;   // the folder of that very ID
+        if (strcasecmp(dir + sizeof(KLFS_CONTENTS), ents[i].name)) continue;
         uint64_t record = (id & 0x00ffffffffffffffull) | 0x0100000000000000ull;
         if (id >> 56 != 0x04 || hosts_edition_folder(record, apps, napps) != id) record = id;
         if (!seedswap_game_in(dir) || !klfs_hosts_add(record)) continue;
@@ -510,8 +475,6 @@ void hosts_load(HostSet *s) {
     }
 }
 
-// ---- a host's NPDM
-
 static bool npdm_in_image(const char *path, uint8_t **out, size_t *n) {
     uint8_t *d = NULL;
     size_t dn = 0;
@@ -529,7 +492,7 @@ bool hosts_npdm(const Host *h, uint8_t **out, size_t *n, char *err, size_t errn)
     char p[128], why[120], text[320];
     void *npdm = NULL, *info = NULL;
     size_t nn = 0, in = 0;
-    if (h->run_unknown) {   // its program isn't known: nothing is read for a guessed ID
+    if (h->run_unknown) {
         snprintf(text, sizeof(text), "%s's permissions aren't known.", h->name);
         return say(err, errn, text);
     }
@@ -546,7 +509,7 @@ bool hosts_npdm(const Host *h, uint8_t **out, size_t *n, char *err, size_t errn)
             return true;
         }
         free(npdm);
-        static uint64_t said;   // once in a row for a host: the library is loaded often
+        static uint64_t said;
         if (said != h->id) app_log("host %s: the NPDM in %s is not used: %s", h->hex, HOSTS_DIR, have_info ? why : "no code data with it");
         said = h->id;
     }
@@ -555,8 +518,6 @@ bool hosts_npdm(const Host *h, uint8_t **out, size_t *n, char *err, size_t errn)
     return say(err, errn, text);
 }
 
-// Seedsow's NPDM from before hosts had folders: the file older versions kept, else any game image
-// built for it (then kept in that file). out NULL: only whether there is one.
 static bool seedsow_npdm(uint8_t **out, size_t *n) {
     void *legacy = NULL;
     uint8_t *npdm = NULL;
@@ -611,11 +572,6 @@ static bool store_host(Host *host, const uint8_t *npdm, size_t nn, const uint8_t
     return true;
 }
 
-// ---- learning a host's NPDM and code data
-// The console gives them the way Loader gets them (plat_read_program_policy), asked once a run for each host
-// whose NPDM isn't kept yet; and kaiHEN writes them into the host's signature data file when the host starts
-// with signature patches on. Whatever checks out and differs from what is kept is stored.
-
 static bool kept_same(const Host *h, const uint8_t *npdm, size_t nn, const uint8_t *info) {
     char p[128];
     void *a = NULL, *b = NULL;
@@ -630,7 +586,7 @@ static bool kept_same(const Host *h, const uint8_t *npdm, size_t nn, const uint8
 }
 
 static bool learn(Host *h, const uint8_t *npdm, size_t nn, const uint8_t *info, const char *from) {
-    static uint64_t refused[HOSTS_MAX];   // said once a run for each host
+    static uint64_t refused[HOSTS_MAX];
     static int refused_count;
     char why[120] = "";
     if (kept_same(h, npdm, nn, info)) return false;
@@ -648,7 +604,7 @@ static bool learn(Host *h, const uint8_t *npdm, size_t nn, const uint8_t *info, 
 
 bool hosts_request(const Host *h) {
     char p[128], dir[64];
-    if (h->run_unknown) return false;   // kaiHEN names the file by the exact program
+    if (h->run_unknown) return false;
     klfs_signature_data_path(h->run, p, sizeof(p));
     if (h->npdm || exists(p)) return true;
     if (!h->klfs || g_patches != 1) return false;
@@ -691,12 +647,10 @@ int hosts_import(HostSet *s) {
     return stored;
 }
 
-// ---- ExeFS images
-
 typedef struct {
     Pfs0Entry e[32];
     int count;
-    uint64_t end;           // end of the last file's data
+    uint64_t end;
     int64_t size;
 } Pfs;
 
@@ -742,12 +696,10 @@ bool exefs_read_npdm(const char *path, uint8_t **npdm, size_t *n) {
     return true;
 }
 
-// ---- Nintendo's patches under the host's ID
-
 bool hosts_patch_check(const char *exefs_path, const char *game_dir, uint64_t host, int *changes, ProgressFn cb,
                        char *err, size_t errn) {
     *changes = 0;
-    if (host == SEEDSOW_TITLE) return true;   // Seedsow has none
+    if (host == SEEDSOW_TITLE) return true;
     VfsFile *f = vfs_open(VFS_SD, exefs_path, false);
     if (!f) return say(err, errn, "The game's code image can't be opened.");
     Pfs x;
@@ -796,7 +748,6 @@ bool hosts_patch_check(const char *exefs_path, const char *game_dir, uint64_t ho
         return say(err, errn, text);
     }
     *changes = (int)report.change_count;
-    // remember it: replace this host's line
     size_t cap = (ini ? strlen(ini) : 0) + 64;
     char *next = malloc(cap);
     if (next) {
